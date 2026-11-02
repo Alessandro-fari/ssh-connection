@@ -22,7 +22,8 @@ from .config.config_loader import ConfigLoader
 class SshConnectionApp:
     """Main SSH Connection Manager application"""
     
-    def __init__(self, autostarted: bool = False):
+    def __init__(self, autostarted: bool = False, inventory_path=None):
+        self.inventory_path = inventory_path       # --inventory: the JSON to use
         self.tray_manager = TrayIconManager()
         # Launched by the Windows "Run" key at logon: no startup message box.
         self.autostarted = autostarted
@@ -43,6 +44,14 @@ class SshConnectionApp:
         )
         
         logging.info("SSH Connection Manager starting...")
+        from . import diagnostics
+        diagnostics.install()
+
+        # Which hosts: the JSON inventory (activated, or migrated from
+        # ~/.ssh/config on the first run) or, if that cannot be, ~/.ssh/config
+        # as always. Before anything asks for hosts; never raises.
+        from .config import inventory_setup
+        inventory_setup.startup(self.inventory_path)
 
         # Before any window (message box, tray, Tk): without it Windows
         # stretches our 96-DPI windows on a scaled screen and they look blurry.
@@ -138,10 +147,34 @@ def main() -> None:
         action="store_true",
         help="Run as daemon with system tray (default)"
     )
+    parser.add_argument(
+        "--inventory",
+        type=str,
+        metavar="FILE",
+        help="Use this JSON inventory (default: the one chosen in the settings, "
+             "$SSHCM_INVENTORY or ~/.ssh_connection/ssh-connection.json)"
+    )
+    parser.add_argument(
+        "--migrate",
+        action="store_true",
+        help="Convert ~/.ssh/config into the JSON inventory (verified with ssh -G; "
+             "the config is only read) and exit, without starting the tray"
+    )
     
     args = parser.parse_args()
     
-    app = SshConnectionApp(autostarted=args.autostart)
+    app = SshConnectionApp(autostarted=args.autostart, inventory_path=args.inventory)
+
+    if args.migrate:
+        from .config import inventory_setup
+        sys.exit(inventory_setup.migrate_command(args.inventory))
+
+    if args.list_hosts or args.test_host:
+        # CLI modes: the same choice of hosts as the app (the daemon does it in run())
+        from .config import inventory_setup
+        result = inventory_setup.startup(args.inventory, log=False)
+        if result.message:
+            print(f"[{result.title}] {result.message}", file=sys.stderr)
     
     # Handle command line options
     if args.list_hosts:

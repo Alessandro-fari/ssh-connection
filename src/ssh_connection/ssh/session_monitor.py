@@ -14,10 +14,20 @@ Background watchdog of the open SSH sessions, raising tray notifications for:
 - tunnel_lost — a LocalForward local port of a live session is not
   listening (any ssh.exe). Ports come from `ssh -G <host>`, which resolves
   wildcard Host blocks exactly like ssh does. Checked from the TCP table
-  (psutil.net_connections), so no traffic ever reaches the remote DB/sshd.
+  (psutil.net_connections) plus a bind probe on 127.0.0.1 for ports the
+  table does not list (it can be incomplete), so no traffic ever reaches the
+  remote DB/sshd.
   Reported when a port that was listening stops, or when a new session has
   not bound it within TUNNEL_GRACE seconds (typically "port already in use").
   A port is reported once until it recovers.
+
+Automatic reconnection (preference `auto_reconnect`, per environment: TEST on,
+PROD off). A visible session of a non-jump host that dropped with exit 255 and
+whose window is still open is reopened by itself, with backoff (see
+reconnect_policy). A jump host is never reopened by itself — its login needs a
+2FA token — so the notice says to run Init again, and the targets that dropped
+with it do not retry without it. `SessionMonitor.reconnect(host)` is the manual
+version (a menu action can call it).
 
 keepalive_failed is event-driven and lives in SshLauncher (it knows when
 the keepalive command was sent).
@@ -26,6 +36,7 @@ the keepalive command was sent).
 import ctypes
 import ctypes.wintypes as wt
 import logging
+import socket
 import subprocess
 import threading
 import time
@@ -34,6 +45,8 @@ from typing import Dict, List, Optional, Set, Tuple
 import psutil
 
 from .. import notifications
+from ..config.app_settings import AppSettings
+from .reconnect_policy import ReconnectState, reconnect_decision
 from .connection_tracker import exit_was_expected, is_ssh_process, kill_console, tracker
 from .ssh_config_parser import SshConfigParser
 
@@ -91,6 +104,12 @@ class SessionMonitor:
         self._tunnels: Dict[int, dict] = {}            # local port -> state
         self._last_tunnel_check = 0.0
         self._forward_cache: Dict[str, Tuple[Optional[float], List[int]]] = {}
+        # Automatic reconnection. `reconnector(host) -> bool` and
+        # `jump_check(host) -> bool` default to SshLauncher; tests replace them.
+        self.auto_reconnect = True
+        self.reconnect_state = ReconnectState()
+        self.reconnector = None
+        self.jump_check = None
 
     # ------------------------------------------------------------------
 
@@ -200,10 +219,10 @@ class SessionMonitor:
                 return  # an Init in progress reports its own failures
         except Exception:
             pass
+        env = self._env_of(sess.host)
         if sess.hidden:
             # Nobody can see or close it: clean up, so a new Init relaunches.
             kill_console(sess.console_pid)
-            env = self._env_of(sess.host)
             hint = f" Rilancia Init {env}." if env else ""
             notifications.notify(
                 "connection_lost", "Connessione chiusa inaspettatamente",
@@ -213,9 +232,111 @@ class SessionMonitor:
             return  # window closed by the user
         if code != SSH_ERROR_EXIT:
             return  # normal logout
+        enabled = (self.auto_reconnect and env is not None
+                   and AppSettings.auto_reconnect_enabled(env))
+        go, why = reconnect_decision(
+            host=sess.host, env=env, code=code, hidden=False, console_alive=True,
+            expected=False, init_busy=False, enabled=enabled)
+        if go:
+            if self.reconnect_state.begin(sess.host, time.monotonic() - sess.started):
+                notifications.notify(
+                    "connection_lost", "Connessione chiusa inaspettatamente",
+                    f"{sess.host}: la sessione SSH è caduta. Riconnessione automatica "
+                    f"in corso (fino a {self.reconnect_state.max_attempts} tentativi).")
+                threading.Thread(target=self._auto_reconnect, args=(sess.host, env),
+                                 daemon=True, name=f"Reconnect-{sess.host}").start()
+            return
+        logging.info(f"No automatic reconnection for {sess.host}: {why}")
+        hint = (f" Rilancia Init {env}." if env and sess.host.lower().startswith("login")
+                else "")
         notifications.notify(
             "connection_lost", "Connessione chiusa inaspettatamente",
-            f"{sess.host}: la sessione SSH è caduta (rete, VPN o timeout del server).")
+            f"{sess.host}: la sessione SSH è caduta (rete, VPN o timeout del server).{hint}")
+
+    # ------------------------------------------------------------------
+    # Reconnection
+
+    def _reconnect_once(self, host: str, auto: bool) -> bool:
+        if self.reconnector is not None:
+            return self.reconnector(host)
+        from .ssh_launcher import SshLauncher
+        return SshLauncher.reconnect(host, auto=auto)
+
+    def _jump_ok(self, host: str) -> bool:
+        if self.jump_check is not None:
+            return self.jump_check(host)
+        from .ssh_launcher import SshLauncher
+        return SshLauncher.jump_available(host)
+
+    def _auto_reconnect(self, host: str, env: str) -> None:
+        """One reconnection cycle for `host` (worker thread): attempts paced by
+        the backoff until it works or the attempts run out."""
+        state = self.reconnect_state
+        try:
+            while not self._stop.is_set():
+                delay = state.next_delay(host)
+                if delay is None:
+                    notifications.notify(
+                        "connection_lost", "Riconnessione non riuscita",
+                        f"{host}: rinuncio dopo {state.max_attempts} tentativi. "
+                        f"Riconnetti a mano.")
+                    return
+                if self._stop.wait(delay):
+                    return
+                if tracker.session_alive(host):
+                    return  # reopened by someone else in the meantime
+                if not AppSettings.auto_reconnect_enabled(env):
+                    return  # switched off while waiting
+                try:
+                    from .init_orchestrator import InitOrchestrator
+                    if host in InitOrchestrator.busy_hosts():
+                        return
+                except Exception:
+                    pass
+                if not self._jump_ok(host):
+                    if state.notice_due(f"jump:{env}"):
+                        notifications.notify(
+                            "connection_lost", "Riconnessione non possibile",
+                            f"{env}: il jump host non è attivo (serve il token 2FA). "
+                            f"Rilancia Init {env}.")
+                    return
+                n = state.attempts(host)
+                logging.info(f"Reconnecting {host}: attempt {n}/{state.max_attempts}")
+                try:
+                    ok = self._reconnect_once(host, auto=True)
+                except Exception as e:
+                    logging.error(f"Reconnect {host} failed: {e}", exc_info=True)
+                    ok = False
+                if ok:
+                    notifications.notify(
+                        "connection_lost", "Sessione ripristinata",
+                        f"{host}: riconnesso (tentativo {n}).")
+                    return
+        finally:
+            state.end(host)
+
+    def reconnect(self, host: str) -> bool:
+        """Reopen `host` now, on request (e.g. a menu action). Runs on its own
+        thread and answers with a notice; False when a reconnection of that host
+        is already running. Unlike the automatic one it may open the jump host."""
+        if not self.reconnect_state.begin(host, ReconnectState.STABLE_SECONDS):
+            return False
+
+        def work():
+            try:
+                ok = self._reconnect_once(host, auto=False)
+            except Exception as e:
+                logging.error(f"Manual reconnect of {host} failed: {e}", exc_info=True)
+                ok = False
+            finally:
+                self.reconnect_state.end(host)
+            notifications.notify(
+                "connection_lost",
+                "Sessione ripristinata" if ok else "Riconnessione non riuscita",
+                f"{host}: riconnesso." if ok else f"{host}: non è stato possibile riconnettersi.")
+
+        threading.Thread(target=work, daemon=True, name=f"Reconnect-{host}").start()
+        return True
 
     # ------------------------------------------------------------------
     # tunnel_lost
@@ -239,7 +360,7 @@ class SessionMonitor:
         try:
             from .ssh_launcher import SshLauncher
             out = subprocess.run(
-                [SshLauncher._ssh_executable(), "-G", host],
+                SshLauncher.ssh_base_args() + ["-G", host],
                 stdin=subprocess.DEVNULL, capture_output=True, text=True,
                 timeout=10, creationflags=subprocess.CREATE_NO_WINDOW).stdout
             return sorted({p for p in (cls.parse_forward_port(l) for l in out.splitlines())
@@ -255,7 +376,7 @@ class SessionMonitor:
         try:
             from .ssh_launcher import SshLauncher
             out = subprocess.run(
-                [SshLauncher._ssh_executable(), "-G", host],
+                SshLauncher.ssh_base_args() + ["-G", host],
                 stdin=subprocess.DEVNULL, capture_output=True, text=True,
                 timeout=10, creationflags=subprocess.CREATE_NO_WINDOW).stdout
         except Exception as e:
@@ -273,10 +394,11 @@ class SessionMonitor:
     def missing_forward_ports(cls, host: str) -> List[int]:
         """Ports `host` should forward according to the config as it is now but
         that no ssh is listening on: the live session predates a config edit."""
-        listening = cls._listening_ssh_ports()
+        listening = cls._listening_ports()
         if listening is None:
             return []
-        return [p for p in cls.resolve_forward_ports(host) if p not in listening]
+        return [p for p in cls.resolve_forward_ports(host)
+                if not cls._port_up(p, *listening)]
 
     @staticmethod
     def parse_forward_port(line: str) -> Optional[int]:
@@ -288,14 +410,19 @@ class SessionMonitor:
         return int(listen) if listen.isdigit() else None
 
     @staticmethod
-    def _listening_ssh_ports() -> Optional[Set[int]]:
-        """Local TCP ports in LISTEN held by any ssh.exe (None if unreadable)."""
+    def _listening_ports() -> Optional[Tuple[Set[int], Set[int]]]:
+        """(ports in LISTEN held by an ssh.exe, ports held by other programs)
+        from the TCP table; None if unreadable. The table can be incomplete
+        (on some Windows builds it exposes only a rotating handful of the real
+        listeners), so a port missing from both sets proves nothing: see
+        _port_up."""
         try:
             conns = psutil.net_connections(kind="tcp")
         except (psutil.Error, OSError) as e:
             logging.debug(f"TCP table unavailable: {e}")
             return None
-        ports: Set[int] = set()
+        ssh_ports: Set[int] = set()
+        other_ports: Set[int] = set()
         names: Dict[int, bool] = {}
         for c in conns:
             if c.status != psutil.CONN_LISTEN or not c.pid:
@@ -305,9 +432,35 @@ class SessionMonitor:
                     names[c.pid] = is_ssh_process(psutil.Process(c.pid))
                 except psutil.Error:
                     names[c.pid] = False
-            if names[c.pid]:
-                ports.add(c.laddr.port)
-        return ports
+            (ssh_ports if names[c.pid] else other_ports).add(c.laddr.port)
+        return ssh_ports, other_ports
+
+    @staticmethod
+    def _port_in_use(port: int) -> bool:
+        """Whether something already listens on 127.0.0.1:`port`, probed by
+        trying to bind it (no connection, so no traffic reaches the tunnel's
+        far end). Unlike the TCP table this never misses a listener."""
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            s.bind(("127.0.0.1", port))
+            return False
+        except OSError:
+            return True
+        finally:
+            s.close()
+
+    @classmethod
+    def _port_up(cls, port: int, ssh_ports: Set[int], other_ports: Set[int]) -> bool:
+        """Whether the tunnel on local `port` is alive. The TCP table is
+        authoritative when it lists the port (ssh holds it / another program
+        does); when it does not, it may just be incomplete, so ask the OS by
+        binding: a port in use that the table does not attribute is assumed
+        to be our ssh."""
+        if port in ssh_ports:
+            return True
+        if port in other_ports:
+            return False
+        return cls._port_in_use(port)
 
     def _check_tunnels(self) -> None:
         now = time.monotonic()
@@ -323,13 +476,13 @@ class SessionMonitor:
             del self._tunnels[port]
         if not wanted:
             return
-        listening = self._listening_ssh_ports()
+        listening = self._listening_ports()
         if listening is None:
             return
 
         for port, sess in wanted.items():
             st = self._tunnels.setdefault(port, {"ok": False, "alerted": False})
-            if port in listening:
+            if self._port_up(port, *listening):
                 st["ok"], st["alerted"] = True, False
                 continue
             if st["alerted"]:

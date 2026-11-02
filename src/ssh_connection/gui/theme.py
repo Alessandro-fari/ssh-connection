@@ -88,6 +88,7 @@ ROLES: Dict[str, Callable[[Dict[str, str], str], dict]] = {
     "faint": lambda p, s: dict(bg=s, fg=p["faint"]),
     "icon": lambda p, s: dict(bg=s, fg=p["muted"]),
     "error": lambda p, s: dict(bg=s, fg=p["error"]),
+    "ok": lambda p, s: dict(bg=s, fg=p["test"]),
     "env_test": lambda p, s: dict(bg=p["test_bg"], fg=p["test"]),
     "env_prod": lambda p, s: dict(bg=p["prod_bg"], fg=p["prod"]),
     "env_none": lambda p, s: dict(bg=s, fg=s),
@@ -270,6 +271,25 @@ def _hover(widget, inside: bool) -> None:
             pass
     else:
         _paint(widget, role, surface)
+
+
+def hide_until_placed(win) -> None:
+    """Call right after `tk.Toplevel(...)` for a window that is positioned by
+    hand: it stays fully transparent, so it never shows up at the default
+    position and then jumps. `reveal(win)` ends it once the geometry is set."""
+    try:
+        win.attributes("-alpha", 0.0)
+    except Exception:
+        pass
+
+
+def reveal(win) -> None:
+    """Make a window made with `hide_until_placed` visible (after its geometry)."""
+    try:
+        win.update_idletasks()
+        win.attributes("-alpha", 1.0)
+    except Exception:
+        pass
 
 
 def toplevel(win) -> None:

@@ -353,6 +353,32 @@ def test_file_search_dialog():
         check("browsing hides the Cartella column", "folder" not in out["cols"], str(out["cols"]))
         sess = FakeSession.instances[-1]
 
+        # --- group filter in the host panel (shared 'search_group') ---------
+        on_ui(lambda: out.update(manager=dlg._group_row.winfo_manager()))
+        check("no groups: the group combo is hidden", out["manager"] == "", str(out))
+        AppSettings.set_groups({"Settle": ["stlit1tf01", "stlit1pf01", "gone"], "Solo": ["stlit1tf01"]})
+        on_ui(lambda: (dlg._sync_group_filter(), dlg._refresh_hosts(),
+                       out.update(manager=dlg._group_row.winfo_manager(),
+                                  values=list(dlg._group_combo.cget("values")),
+                                  rows=listing())))
+        check("groups: combo shown, 'Tutti i gruppi' first",
+              out["manager"] == "pack" and out["values"] == ["Tutti i gruppi", "Settle", "Solo"],
+              str(out))
+        on_ui(lambda: (dlg._var_group.set("Solo"), dlg._on_group_changed(),
+                       out.update(rows=listing())))
+        check("choosing a group narrows the host list (jump hosts stay out)",
+              [r for r in out["rows"] if r[0] == "host"] == [("host", "stlit1tf01")] * 2
+              and ("host", "stlit1pf01") not in out["rows"], str(out["rows"]))
+        check("the choice is saved for the popup too",
+              AppSettings.get("search_group") == "Solo")
+        on_ui(lambda: (dlg._var_group.set("Tutti i gruppi"), dlg._on_group_changed(),
+                       out.update(rows=listing())))
+        check("'Tutti i gruppi' lists every host again and clears the saved choice",
+              ("host", "stlit1pf01") in out["rows"] and AppSettings.get("search_group") == "",
+              str(out["rows"]))
+        AppSettings.set_groups({})
+        on_ui(lambda: (dlg._sync_group_filter(), dlg._refresh_hosts()))
+
         # --- local filter: no server round trip -----------------------------
         n_calls = len(sess.calls)
         on_ui(lambda: dlg._var_name.set("mess"))
@@ -682,6 +708,7 @@ def test_host_order():
 
 
 def main():
+    import _gui as gui
     AppSettings.path = TMP / "prefs.json"
     try:
         test_host_order()
@@ -690,7 +717,7 @@ def main():
         test_file_path_history()
         test_remote_helpers()
         test_listdir()
-        test_file_search_dialog()
+        gui.run(test_file_search_dialog)
         test_formatting()
     finally:
         shutil.rmtree(TMP, ignore_errors=True)

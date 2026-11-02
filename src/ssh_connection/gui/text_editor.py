@@ -170,6 +170,7 @@ class EditorChooser:
         from . import widgets as w
         parent = self._parent
         top = tk.Toplevel(parent)
+        theme.hide_until_placed(top)
         self._top = top
         top.title("Apri con")
         theme.toplevel(top)
@@ -218,6 +219,7 @@ class EditorChooser:
             x = (top.winfo_screenwidth() - top.winfo_reqwidth()) // 2
             y = (top.winfo_screenheight() - top.winfo_reqheight()) // 3
         top.geometry(f"+{max(0, x)}+{max(0, y)}")
+        theme.reveal(top)
         top.lift()
         top.grab_set()
         lv.focus_set()

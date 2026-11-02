@@ -275,8 +275,11 @@ del tracker e quelle nascoste di Init (`InitOrchestrator.hidden_entries`).
   di un Init in corso (`busy_hosts`).
 - **Tunnel perso** (ogni 10 s): porte LocalForward da `ssh -G host` (cache per
   mtime del config) confrontate con le porte in LISTEN di qualsiasi ssh
-  (`psutil.net_connections`, nessuna connessione aperta). Notifica su perdita o su
-  mancato bind dopo 30 s di grace; una sola volta finché non si ripristina.
+  (`psutil.net_connections`). La tabella può essere incompleta su alcune build di
+  Windows, quindi una porta che non elenca viene verificata con un bind di prova su
+  127.0.0.1 (`_port_up`/`_port_in_use`): niente connessioni, nessun traffico verso
+  l'host remoto. Notifica su perdita o su mancato bind dopo 30 s di grace; una sola
+  volta finché non si ripristina.
 - Il keepalive fallito è segnalato da `SshLauncher._run_keepalive` (evento puntuale).
 
 ### `notifications.py` — sink delle notifiche
@@ -388,9 +391,11 @@ delle righe diversamente dal previsto (il dialog di fatto non funzionava).
 `SearchPopup.run_on_ui(fn)`, che mette `fn` sulla coda del thread Tk. Stile Windows 11:
 `Sidebar` a sinistra e pagine fatte di card (`setting_row`) a destra, con Salva / Annulla in
 basso. Pagine (costruite da `_page_<chiave>`): **Generale** (scorciatoia, avvio
-automatico, editor dei file di testo, keepalive, timeout tunnel), **Aspetto** (tema scuro con anteprima immediata,
+automatico, editor dei file di testo, keepalive, timeout tunnel e, nelle sezioni in fondo, **Notifiche**
+e **Terminali / Riconnessione automatica**: `_section_notifications` e `_section_sessions`; la pagina
+è dentro un `widgets.ScrollFrame`, perché non entra nella finestra), **Aspetto** (tema scuro con anteprima immediata,
 annullata da Annulla; schema console PROD), **Host**, **Utente e password**,
-**Preferiti**, **Notifiche**, **Info**.
+**Preferiti**, **Gruppi**, **Backup**, **Info**.
 - La scorciatoia si cattura da un campo (`binding_from_keys` usa il VK di
   `event.keycode`, indipendente dal layout) e, mentre il campo ha il focus, l'hotkey
   globale è sospesa tramite il callback `hotkey_suspend`.
@@ -410,9 +415,16 @@ annullata da Annulla; schema console PROD), **Host**, **Utente e password**,
   copia; `on_save` (tray) può rifiutare le preferenze con un messaggio; poi
   `_write_files()` scrive il config solo se `dirty` (con backup) e le credenziali solo se
   cambiate (entrambi i campi obbligatori). Qualunque errore resta nel piè di pagina e il
-  dialog resta aperto. **Annulla** non scrive nulla: la copia viene ricaricata alla
+  dialog resta aperto. A salvataggio riuscito il dialog **resta aperto** comunque: `_save` ricarica le copie
+  di lavoro da disco (`_load_values`) e mostra "Impostazioni salvate." (ruolo `ok`, per 4 s;
+  `_sync_footer_role` rende rossi gli errori). **Annulla** non scrive nulla: la copia viene ricaricata alla
   prossima apertura.
 - I preferiti si modificano su una copia di lavoro (Aggiungi / Rimuovi / Su / Giù).
+- **Preferito e gruppi dal form host**: `HostForm._build_membership` aggiunge la sezione "Preferiti e
+  gruppi" (interruttore, una casella per gruppo, campo "Nuovo gruppo"). `_ok` convalida il nome del
+  nuovo gruppo con `_group_name_error` *prima* di toccare il config; dopo l'esito, e dopo l'eventuale
+  `_host_renamed`, `_apply_membership` aggiorna le copie di lavoro `_favorites` e `_groups` con il nome
+  definitivo. Si scrive con Salva, come il resto.
 - I pulsanti **Apri** (config, credenziali, preferenze, log) passano da
   `text_editor.open_text`. Se lì si sceglie "Sempre", la combo di Generale si aggiorna.
 
@@ -448,7 +460,8 @@ Mattoncini riusati da popup, "Cerca file" e Impostazioni, tutti registrati su `t
 `Button` (secondario con bordo da 1 px ottenuto con una cornice, perché `tk.Button` su
 Windows non disegna l'highlight; `primary`; `danger`; `subtle`), `IconButton` (glifi Segoe
 Fluent Icons / MDL2, con `Tooltip`), `Card` + `setting_row`, `Toggle` (interruttore
-legato a una `BooleanVar`), `Segmented`, `SearchEntry`, `Sidebar`, e `ListView`, una
+legato a una `BooleanVar`), `Segmented`, `SearchEntry`, `Sidebar`, `ScrollFrame` (area scorrevole: barra solo quando serve, rotella solo con il
+puntatore sopra, contenuto in `.inner` alla larghezza dell'area) e `ListView`, una
 `ttk.Treeview` con l'API della `tk.Listbox` usata dai dialog (`insert`, `delete(0, "end")`,
 `curselection`, `selection_set`, `see`…). `<<ListboxSelect>>` parte solo per le selezioni
 dell'utente, come in una Listbox, non per `selection_set()`. Le immagini (icone di stato,
@@ -471,6 +484,10 @@ Aspetto comune di popup host, "Cerca file" e Impostazioni (tutti sul thread Tk d
   palette a tutti, ricolora le tendine delle combobox, la barra del titolo
   (`DwmSetWindowAttribute`) e chiama i listener `on_change` (immagini che dipendono dal
   tema). Stati dinamici via `set_role` (errore, Interrompi, chip TEST/PROD).
+- **Finestre modali posizionate a mano**: `hide_until_placed(win)` (subito dopo `tk.Toplevel`) la tiene
+  trasparente e `reveal(win)` la rende opaca dopo `geometry(...)`, così non compare alla posizione
+  predefinita per poi saltare. Non si usa `withdraw()` perché `toplevel()` imposta la barra del titolo
+  scura con `update_idletasks()` e su una finestra mai mostrata il frame non esiste ancora.
 - **ttk**: `clam` ristilizzato in entrambi i temi (combobox piatte, scrollbar sottili senza
   frecce, Treeview senza bordi con righe da 28 px logici).
 - La preferenza è `dark_theme` in `AppSettings`; `_apply_settings` della tray chiama
@@ -479,13 +496,149 @@ Aspetto comune di popup host, "Cerca file" e Impostazioni (tutti sul thread Tk d
 ### `config/app_settings.py` e `config/autostart.py`
 - `AppSettings`: preferenze utente in `~/.ssh_connection_prefs.json` (`search_env`,
   `hotkey`, `keepalive_interval`, `tunnel_timeout`, `notifications`, `favorites`,
-  `recents`, `prod_console_theme`, `file_search_paths`, `dark_theme`), con valori sanificati e limitati, lock e scrittura atomica.
+  `recents`, `prod_console_theme`, `file_search_paths`, `dark_theme`, `text_editor`,
+  `host_groups`, `search_group`, `terminal_mode`, `auto_reconnect`), con valori sanificati e limitati, lock e
+  scrittura atomica. Helper per i gruppi: `groups_of`, `set_groups`, `rename_host`, `forget_host`.
   `SshLauncher.keepalive_command()`/`tunnel_wait_seconds()` le leggono al momento
   dell'uso.
 - `autostart`: voce `HKCU\...\Run` con `--autostart`; considera anche il
   collegamento nella cartella Esecuzione automatica creato dagli script di build.
   `describe()` alimenta la riga informativa del dialog; `refresh_path()` (all'avvio)
   riallinea la voce `Run` se punta a un exe che non esiste più.
+
+### `diagnostics.py` — evidenze quando il processo muore
+`diagnostics.install()` (chiamata da `main.py` dopo il logging, idempotente, non solleva mai) lascia
+tracce senza cambiare il comportamento: `faulthandler` su `~/ssh_connection_crash.log` (stack Python di
+un crash nativo), `sys.excepthook` e `threading.excepthook` verso il log, un gestore
+`SetConsoleCtrlHandler` che registra ogni evento di console (`CTRL_CLOSE_EVENT` quando una console a cui
+`ConsoleInjector` è agganciato viene chiusa) e restituisce `False`, e una riga `atexit` all'uscita
+pulita. Un log senza quella riga, senza evento e senza traceback indica un processo ucciso dall'esterno.
+
+### Temi e stile dei gruppi
+`ssh/console_themes.py` è il catalogo degli schemi colori nel formato di Windows Terminal. `catalog()` unisce,
+in ordine di precedenza (il successivo sostituisce lo stesso nome), `BUILTIN_SCHEMES` (i 14 di
+defaults.json 1.24 più Ubuntu-ColorScheme), i file di `source_files()` (defaults.json dei pacchetti Stable e
+Preview, trovati dal registro `PackagedCom\Package`; i `settings.json`; i frammenti) e gli importati
+(`color_schemes`). `parse_jsonc` gestisce commenti e virgole finali. `clean_scheme` (lettura permissiva) e
+`check_scheme` / `parse_import` (import severo, con rinomina per i nomi in uso). `osc_sequences` e
+`powershell_apply` producono ciò che il launcher scrive nella console. `AppSettings.resolved_style(host)`
+risolve colore e schema dai gruppi (il primo gruppo che imposta ciascun campo);
+`SshLauncher._console_preamble` li applica solo agli host non-PROD, PROD mantiene schema, banner e scheda
+rossa. `terminal_tabs.build_wt_command(..., tab_color)` mette il colore del gruppo come `--tabColor`.
+`gui/scheme_widgets.py` ha `SchemePreview`, `SchemePicker` e `ColorPicker`; la pagina Gruppi delle
+Impostazioni li usa per lo stile del gruppo selezionato (copia di lavoro `_group_styles`, spostata da
+`_rename_group_to` e tolta da `_remove_group`), la pagina Aspetto per il tema PROD e per
+importare/rimuovere schemi (`_color_schemes`).
+
+### `config/inventory.py`, `inventory_migrate.py`, `inventory_setup.py` — inventario JSON
+- `inventory.py`: modello (`Inventory`), `InventoryDocument` (API di `SshConfigDocument` + `snapshot()`/`restore()`),
+  generazione dell'ssh config interno usato con `ssh -F`, funzioni di modulo (`activate`, `endpoint`, `jump_of`...).
+- `inventory_migrate.py`: `from_ssh_config`, `verify_equivalence` (confronto con `ssh -G`), `migrate`.
+- `inventory_setup.py`: `startup()` sceglie il file (esplicito > `AppSettings.inventory_path()` >
+  `$SSHCM_INVENTORY` > default) e lo attiva se valido; se manca lo crea con `migrate` (preferenze e gruppi
+  correnti, verifica con `ssh -G`); se la migrazione è rifiutata o il JSON non è valido non attiva e spiega.
+  Non solleva mai. `announce()` e `poll()` (a ogni ciclo della tray) usano `notifications`. `--migrate` = `migrate_command`.
+- Ovunque ssh venga eseguito si parte da `SshLauncher.ssh_base_args()` (`-F` sul generato se attivo).
+- `AppSettings`: con l'inventario attivo le chiavi condivise (tutte tranne `LOCAL_KEYS`) vivono in
+  `preferences`/`groups` del JSON, lette da cache (`SHARED_CACHE_SECONDS`) e scritte con read-modify-write
+  (`_update_shared`: carica fresco, `mutate(data)`, `save()`, 3 tentativi); le locali restano in
+  `~/.ssh_connection_prefs.json` con il puntatore `inventory_path`.
+- `SettingsDialog` con l'inventario attivo: la copia di lavoro degli host è un `InventoryDocument`;
+  `_write_inventory` rilegge il JSON, rifiuta se le chiavi degli host sono cambiate su disco e sostituisce solo
+  quelle (`preferences`/`groups` le scrive `on_save` via AppSettings). Il percorso è un puntatore locale scritto
+  da Salva, valido al riavvio; "Migra" usa `inventory.migrate` su un thread (`_do_migrate`).
+
+### `config/backup.py` — export / import di tutto
+Con l'inventario attivo gli host viaggiano come `inventory` (JSON), altrimenti come `ssh_config` (testo): sono due
+forme della stessa sezione e `plan_import` accetta l'una per l'altra (`convert_ssh_config` converte e verifica con
+`ssh -G`; `compose_inventory` sostituisce/unisce lasciando `preferences`/`groups` del JSON). `write_plan`
+ricompone sul JSON fresco, salva con `.bak` e lo ripristina se un passo successivo fallisce. `group_styles` e
+`color_schemes` si uniscono per gruppo/nome.
+Un file JSON (`format: "ssh-connection-manager-backup"`, `format_version`, `exported_at`,
+`app_version`) con sezioni opzionali `preferences` (tutte le chiavi di `AppSettings.all()`),
+`ssh_config` (testo del config così com'è) e `credentials`: utente e password di
+`settings.xml`, **sempre cifrati** con una passphrase (scrypt + AES-256-GCM, intestazione
+autenticata, costi scrypt limitati in lettura). `read_backup(path)` riconosce tre formati:
+questo, il vecchio file delle preferenze (dict senza marcatore → solo preferenze) e un config
+SSH grezzo. Una `format_version` futura è rifiutata; le precedenti passano da `_MIGRATIONS`.
+L'import è in due passi: `plan_import` valida e sanifica tutto (`AppSettings._sanitize`, chiavi
+sconosciute ignorate con avviso, modalità `replace` / `merge` per preferiti, recenti, gruppi e
+cartelle) e non scrive; `write_plan` scrive (config con `config.bak`, credenziali, preferenze)
+con rollback. Nel dialog l'`ImportForm` fa scegliere sezioni e modalità con anteprima e *carica
+il piano nelle Impostazioni* (`_stage_import`): si scrive con Salva, Annulla lo scarta.
+Pagine delle Impostazioni: **Gruppi** (copia di lavoro `_groups`, scritta con `host_groups`;
+`_host_renamed` / `_host_forgotten` fanno seguire gli host a preferiti e gruppi, e `collect()`
+ricalcola `recents`), **Backup**. Terminali (`terminal_mode`) e riconnessione (`auto_reconnect`) sono
+nella pagina Generale.
+
+### Gruppi di host
+L'ambiente TEST/PROD resta dedotto da `~/.ssh/config` (sicurezza, colori, banner PROD); i gruppi
+sono un asse libero salvato in `host_groups` (un host in 0, 1 o più gruppi). `build_host_rows(...,
+groups, sel_group)` in `search_dialog.py` filtra per gruppo, fa corrispondere il testo anche ai
+nomi di gruppo (rango sotto ai nomi host) ed espone `groups` in ogni riga; il popup mostra il
+combo "Gruppo" solo se esistono gruppi (Ctrl+G lo cicla). L'ultima scelta esplicita si ricorda in
+`search_group`, come `search_env`: il popup la salva solo se l'utente l'ha cambiata e conferma un host; il
+pannello host di "Cerca file" ha lo stesso combo e la salva al cambio (`_sync_group_filter`); un gruppo
+salvato che non esiste più, o che non contiene l'host richiesto, si ignora. Nel tray,
+`group_entries` alimenta "Gruppi > gruppo": il piano delle bitmap ha figli annidati, applicati
+ricorsivamente da `MenuBitmaps.apply_plan`. `open_group` avvia un thread per gruppo
+(`_groups_opening` come single-flight) che, dopo la conferma se ci sono host PROD, chiama
+`SshLauncher._connect_sync` host per host (così il login del jump host non si apre due volte).
+
+**Riconnetti nel tray**: `dropped_hosts(active, tracker.session_alive)` elenca gli host con console aperta
+ed ssh morto (jump host esclusi); se non è vuoto il menu ha "Riconnetti (N cadute)", il cui clic chiama
+`TrayIconManager.reconnect_host` → `SessionMonitor.reconnect` (single-flight per host, notifica l'esito;
+senza monitor, `SshLauncher.reconnect` su un thread). L'insieme degli host caduti fa parte di
+`_current_state()`, così il menu si ridisegna quando una sessione cade.
+
+### `ssh/terminal_tabs.py` — terminali in schede di Windows Terminal
+`terminal_mode`: `separate` (default, una console per host), `tabs_env` (finestre wt `sshcm-test` /
+`sshcm-prod`) o `tabs_all` (`sshcm-all`). `launch_tab()` esegue `wt -w <finestra> new-tab --title
+"[ENV] host" --suppressApplicationTitle powershell -NoExit -Command <cmd>`. Poiché wt passa la
+richiesta al WindowsTerminal.exe già in esecuzione ed esce, il PID restituito da Popen è inutile:
+`<cmd>` inizia con `$env:SSHCM_TAG='sshcm-<uuid>'` e `find_shell_pid()` cerca il powershell la cui
+riga di comando contiene il marker (polling 0,1 s, timeout 30 s). Quel PID è la console della
+scheda: iniezione (`AttachConsole` + `WriteConsoleInputW`, verificata su ConPTY), tracker e monitor
+funzionano come per le finestre; chiudere la scheda equivale a chiudere la finestra. `;` va scritto
+`\;`. Se wt manca o il PID non compare, `_launch` apre una finestra normale e notifica una volta.
+Le console nascoste di Init non usano mai le schede.
+
+### `ssh/reconnect_policy.py` + riconnessione in `session_monitor.py`
+`reconnect_decision()` (pura): riconnette solo su exit 255 inatteso, sessione visibile, console
+aperta, host non `login*`, ambiente noto con `auto_reconnect` acceso. `ReconnectState` (orologio
+iniettabile): backoff 5/15/45/120 s, un ciclo per host, contatore mantenuto tra i cicli e azzerato
+da una sessione stabile (600 s) o da 900 s di silenzio. `_auto_reconnect` (thread): attende il
+backoff, si ferma se la sessione è già tornata, se l'opzione è stata spenta o se è in corso un
+Init; se il jump host non è attivo notifica una volta per ambiente "Rilancia Init" e termina
+(mai riapre un jump host: serve il token). `SshLauncher.reconnect(host, auto)` digita
+`Clear-Host; & ssh …` nella console ancora aperta (`_reuse_console`: attende il prompt `>`,
+risponde al prompt della password), altrimenti lancia un nuovo terminale; `_established` richiede
+ssh vivo e senza errori per 8 s. Con `auto=True` non si apre il jump host e non si attende il
+tunnel. `SessionMonitor.reconnect(host)` è la versione manuale.
+
+### Scrittura, tail e trasferimenti nel browser file
+`ssh/remote_files.py` contiene anche la logica pura di queste funzioni.
+- **Salvataggio**: `write_edit_marker`/`scan_edits`/`edit_pending` (marker `.sshcm-edit.json`
+  accanto alla copia in OPEN_DIR), `review_edit`/`make_diff` (diff e avvisi),
+  `RemoteSession.upload_file` (controllo `expect`, backup, `.part` + `posix_rename`, chmod).
+  `gui/transfer_dialog.py`: `UploadReview` (diff + conferme, host digitato su PROD),
+  `ConflictDialog`, `HostConfirm`, `EditsDialog`, `ProgressWindow`.
+- **Tail**: `tail_command`, `LineBuffer`, `RemoteSession.follow`; `gui/tail_window.py` ha una
+  `RemoteSession` propria, un thread worker che mette byte in una coda e il thread Tk che la svuota
+  ogni 100 ms.
+- **Nuova cartella / elimina**: `folder_name_error` e `delete_refusal` (pure), `RemoteSession.make_folder`
+  (stat, poi `mkdir` 0755) e `RemoteSession.delete` (`lstat`: collegamento o file → `remove`, cartella →
+  `rmdir`; mai ricorsivo; un errore non ferma gli altri, `DeleteResult` con `removed`/`failed`/`cancelled`;
+  `_why_not_removed` distingue "cartella non vuota" dal generico "Failure" di SFTP). In
+  `gui/transfer_dialog.py`: `NameDialog` (nome con convalida) e `DeleteConfirm` (elenco, avviso di
+  definitività, host digitato su PROD). `FileSearchDialog._new_folder` / `_delete` orchestrano; dalla ricerca
+  le righe eliminate escono dall'elenco, dalla cartella aperta si ricarica.
+- **Trasferimenti**: `plan_downloads`/`plan_uploads`, `resolve_conflicts`, `TransferRunner`
+  (progresso, errori per file, annulla). `gui/dropfiles.py` rende le finestre bersaglio di
+  `WM_DROPFILES` con subclassing: il callback gira nel loop di Tk e non deve chiamare Tk, solo
+  mettere in coda.
+`FileSearchDialog` orchestra: ogni operazione di rete resta su un worker, le domande modali a metà
+trasferimento passano da `_ask_ui`.
 
 ### `gui/win32_menu_bitmaps.py` — icone colorate nel menu
 Windows disegna il testo dei menu (emoji incluse) in monocromia, quindi i pallini di

@@ -281,8 +281,9 @@ def test_popup_and_settings_dialog():
     check("notification switch saved", saved.get("notifications", {}).get("tunnel_lost") is False)
     check("favorites saved in order", saved.get("favorites") == ["app-server-tf01", "login_test"],
           str(saved.get("favorites")))
-    on_ui(lambda: out.update(visible=dlg._top.winfo_viewable()))
-    check("dialog hidden after save", out["visible"] == 0)
+    on_ui(lambda: out.update(visible=dlg._top.winfo_viewable(), note=dlg._var_error.get()))
+    check("dialog stays open after save, with the saved note",
+          out["visible"] == 1 and out["note"] == dlg.SAVED_MESSAGE, str(out))
 
     dlg.show()
     time.sleep(0.3)
@@ -310,6 +311,7 @@ def test_monitor_connection_lost():
     notifications.set_sink(lambda t, m: got.append((t, m)))
     mon = SessionMonitor()
     mon._check_tunnels = lambda: None
+    mon.auto_reconnect = False   # covered by test_reconnect.py; here only the notices
 
     # Visible console, "ssh" exits with 255 -> notified.
     p = fake_ssh("cmd.exe", "/c 'ping -n 3 127.0.0.1 >nul & exit 255'")
@@ -382,7 +384,10 @@ def test_monitor_tunnels():
     mon._sessions = {1: sess}
     mon._forward_ports = lambda host: [1524]
     listening = {1524}
-    mon._listening_ssh_ports = lambda: set(listening)
+    in_use = set()          # ports the bind probe finds taken but the table omits
+    real_in_use = SM._port_in_use
+    SM._port_in_use = staticmethod(lambda p: p in in_use)
+    mon._listening_ports = lambda: (set(listening), set())
     mon._check_tunnels()
     check("listening port is healthy", got == [])
     listening.clear()
@@ -402,13 +407,51 @@ def test_monitor_tunnels():
     fresh = _Session("stlit1tf01", True, os.getpid(), os.getpid())
     mon2._sessions = {1: fresh}
     mon2._forward_ports = lambda host: [1524]
-    mon2._listening_ssh_ports = lambda: set()
+    mon2._listening_ports = lambda: (set(), set())
     mon2._check_tunnels()
     check("new session gets a grace period", got == [])
     fresh.started -= SM.TUNNEL_GRACE + 1
     mon2._check_tunnels()
     check("never bound after grace -> reported (port in use?)",
           len(got) == 1 and "occupata" in got[0][1], str(got))
+
+    # The TCP table can omit live listeners: the bind probe must save them.
+    got.clear()
+    mon3 = SessionMonitor()
+    mon3.TUNNEL_CHECK_SECONDS = 0
+    mon3._sessions = {1: sess}
+    mon3._forward_ports = lambda host: [1524]
+    mon3._listening_ports = lambda: (set(), set())
+    in_use.add(1524)
+    mon3._check_tunnels()
+    mon3._check_tunnels()
+    check("port missing from a partial TCP table but bound -> healthy", got == [], str(got))
+    in_use.clear()
+    mon3._check_tunnels()
+    check("port missing from table and free -> lost", len(got) == 1, str(got))
+
+    # A port the table attributes to a non-ssh program is occupied.
+    got.clear()
+    mon4 = SessionMonitor()
+    mon4.TUNNEL_CHECK_SECONDS = 0
+    old = _Session("stlit1tf01", True, os.getpid(), os.getpid())
+    old.started -= SM.TUNNEL_GRACE + 1
+    mon4._sessions = {1: old}
+    mon4._forward_ports = lambda host: [1524]
+    mon4._listening_ports = lambda: (set(), {1524})
+    in_use.add(1524)
+    mon4._check_tunnels()
+    check("port held by another program -> reported",
+          len(got) == 1 and "occupata" in got[0][1], str(got))
+    old.close()
+    SM._port_in_use = real_in_use
+    check("real bind probe: free port is not in use", SM._port_in_use(47199) is False)
+    import socket
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 47199))
+    srv.listen()
+    check("real bind probe: listening port is in use", SM._port_in_use(47199) is True)
+    srv.close()
 
     AppSettings.update(notifications={"tunnel_lost": False})
     got.clear()
@@ -516,6 +559,7 @@ def test_credentials_file():
 
 
 def main():
+    import _gui as gui
     AppSettings.path = TMP / "prefs.json"
     SshConfigParser.get_config_path = staticmethod(lambda: EXAMPLE_CONFIG)
     real_parse = SshConfigParser.parse_ssh_config
@@ -525,7 +569,7 @@ def main():
         test_app_settings()
         test_hotkey_binding()
         test_menu_favorites()
-        test_popup_and_settings_dialog()
+        gui.run(test_popup_and_settings_dialog)
         test_monitor_connection_lost()
         test_monitor_tunnels()
         test_keepalive_failed()

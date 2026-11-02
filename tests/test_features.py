@@ -257,6 +257,7 @@ def test_console_injection():
 
 
 def main():
+    import _gui as gui
     # Never read/write the user's real preferences (favorites, hotkey...).
     from ssh_connection.config.app_settings import AppSettings
     AppSettings.path = Path(tempfile.mkdtemp(prefix="sshcm-test-")) / "prefs.json"
@@ -272,7 +273,7 @@ def main():
     test_init_failure_recovery()
     test_dynamic_menu(None)
     test_menu_bitmaps()
-    test_console_injection()
+    gui.run(test_console_injection)
 
     print(f"\n{len(PASSED)} passed, {len(FAILED)} failed")
     if FAILED:

@@ -31,6 +31,14 @@ a "Preferiti" and a "Recenti" section; while filtering, favorites sort first
 inside each environment. Ctrl+D toggles the selected host as favorite.
 Ctrl+F opens the "Cerca file" window on the selected host (`on_file_search`).
 
+Groups (AppSettings 'host_groups'): a free-form axis next to TEST/PROD. When
+groups exist a combo "Tutti i gruppi" narrows the list to one group (Ctrl+G
+cycles it) and the typed text also matches group names, ranked below host
+names. The last group chosen explicitly is remembered (AppSettings
+'search_group', shared with "Cerca file") and restored at the next open while
+it still exists; like the environment, it is saved only on a deliberate
+change plus a confirmed host.
+
 Foreground: a process that is not in the foreground cannot normally raise a
 window. Windows grants foreground rights to the process that received a
 WM_HOTKEY, so the hotkey path works directly; for the tray-menu path we also
@@ -41,7 +49,7 @@ import ctypes
 import logging
 import queue
 import threading
-from typing import Callable, List, Optional, Sequence, Tuple
+from typing import Callable, List, Mapping, Optional, Sequence, Tuple
 
 from ..config.app_settings import AppSettings
 from . import theme
@@ -50,6 +58,8 @@ from .theme import px
 _ENVS = ("Tutti", "TEST", "PROD")
 
 _STAR = "★"
+
+ALL_GROUPS = "Tutti i gruppi"
 
 
 def load_prefs_env() -> str:
@@ -101,24 +111,58 @@ def _rank(host: str, needle: str) -> int:
     return 3
 
 
+def _match_rank(host: str, needle: str, groups: Sequence[str] = ()) -> Optional[int]:
+    """Rank of `host` for `needle` (see _rank), or None when it does not
+    match. A match on the name of one of the host's groups ranks below every
+    match on the host name."""
+    if needle in host.lower():
+        return _rank(host, needle)
+    if any(needle in g.lower() for g in groups):
+        return 4
+    return None
+
+
+def group_label(groups: Sequence[str]) -> str:
+    """Secondary text of a host row: its first group, '+n' for the others."""
+    if not groups:
+        return ""
+    return groups[0] if len(groups) == 1 else f"{groups[0]} +{len(groups) - 1}"
+
+
 # --- host list shared with the "Cerca file" window -----------------------
 
 def build_host_rows(envs: Sequence[Tuple[str, List[str]]], favorites: Sequence[str],
-                    recents: Sequence[str], needle: str, sel_env: str) -> List[dict]:
+                    recents: Sequence[str], needle: str, sel_env: str,
+                    groups: Optional[Mapping[str, Sequence[str]]] = None,
+                    sel_group: str = "") -> List[dict]:
     """Rows of a host list: {'type': 'sep', 'label'} separators and
-    {'type': 'host', 'env', 'host', 'tagged'} hosts.
+    {'type': 'host', 'env', 'host', 'tagged', 'groups'} hosts.
 
     With an empty filter the list starts with "★ Preferiti" (user order) and
     "Recenti" (not already pinned), then one section per environment; while
     filtering, only the environment sections remain, best match first
-    (favorites before the others). `sel_env` 'TEST'/'PROD' narrows it."""
+    (favorites before the others). `sel_env` 'TEST'/'PROD' narrows it.
+
+    `groups` ({group: [host]}) adds the group axis: `sel_group` (a group
+    name; '' or ALL_GROUPS = no narrowing) keeps only that group's hosts, and
+    the typed text also matches group names. Without `groups` nothing
+    changes."""
     needle = (needle or "").strip().lower()
     sel_env = sel_env or "Tutti"
     favs = set(favorites)
     env_of = {h: name for name, hosts in envs for h in hosts}
+    groups = groups or {}
+    groups_of: dict = {}
+    for g, members in groups.items():
+        for h in members:
+            groups_of.setdefault(h, []).append(g)
+    in_group = None
+    if sel_group and sel_group != ALL_GROUPS:
+        in_group = set(groups.get(sel_group, ()))
 
     def visible(h):
-        return h in env_of and (sel_env == "Tutti" or env_of[h] == sel_env)
+        return (h in env_of and (sel_env == "Tutti" or env_of[h] == sel_env)
+                and (in_group is None or h in in_group))
 
     rows: List[dict] = []
 
@@ -126,7 +170,8 @@ def build_host_rows(envs: Sequence[Tuple[str, List[str]]], favorites: Sequence[s
         if hosts:
             rows.append({"type": "sep", "label": label, "host": None})
             rows.extend({"type": "host", "env": env_of[h], "host": h,
-                         "tagged": tagged} for h in hosts)
+                         "tagged": tagged, "groups": groups_of.get(h, [])}
+                        for h in hosts)
 
     if not needle:
         section(_STAR + " Preferiti", [h for h in favorites if visible(h)], True)
@@ -135,11 +180,14 @@ def build_host_rows(envs: Sequence[Tuple[str, List[str]]], favorites: Sequence[s
     for name, hosts in envs:
         if sel_env != "Tutti" and sel_env != name:
             continue
+        hosts = [h for h in hosts if visible(h)]
         if needle:
-            matching = sorted((h for h in hosts if needle in h.lower()),
-                              key=lambda h: (h not in favs, _rank(h, needle), h.lower()))
+            ranked = [(h, _match_rank(h, needle, groups_of.get(h, ()))) for h in hosts]
+            matching = [h for h, r in sorted(
+                (x for x in ranked if x[1] is not None),
+                key=lambda x: (x[0] not in favs, x[1], x[0].lower()))]
         else:
-            matching = list(hosts)
+            matching = hosts
         section(name, matching, False)
     return rows
 
@@ -148,7 +196,9 @@ def fill_host_listbox(listbox, rows: List[dict], favorites: Sequence[str],
                       active: Sequence[str] = ()) -> None:
     """Show `rows` in a widgets.ListView: separators as small section
     titles, each host with its status icon (TEST circle / PROD square, green
-    when connected), favorites starred, quick-access rows with the env."""
+    when connected), favorites starred, quick-access rows with the env; the
+    other rows show the host's group (rows built with `groups`) in the detail
+    column, when the list has one."""
     from .widgets import status_image
     favs, active = set(favorites), set(active)
     listbox.delete(0, "end")
@@ -159,7 +209,8 @@ def fill_host_listbox(listbox, rows: List[dict], favorites: Sequence[str],
             mark = _STAR + "  " if r["host"] in favs else ""
             listbox.insert("end", "  " + mark + r["host"],
                            image=status_image(r["env"], r["host"] in active),
-                           detail=r["env"] if r["tagged"] else "")
+                           detail=(r["env"] if r["tagged"]
+                                   else group_label(r.get("groups", ()))))
 
 
 def next_host_row(rows: List[dict], start: int, step: int) -> int:
@@ -186,6 +237,10 @@ class SearchPopup:
     restarting.
     """
 
+    HINTS = "Invio connette  ·  Ctrl+D preferito  ·  Ctrl+F cerca file  ·  Esc chiude"
+    HINTS_GROUPS = ("Invio connette  ·  Ctrl+D preferito  ·  Ctrl+F file  ·  "
+                    "Ctrl+G gruppo  ·  Esc chiude")
+
     def __init__(self,
                  host_provider: Callable[[], Sequence[Tuple[str, List[str]]]],
                  on_select: Callable[[str], None],
@@ -206,6 +261,8 @@ class SearchPopup:
         self._favs: List[str] = []
         self._recents: List[str] = []
         self._active: set = set()
+        self._groups: dict = {}       # {group: [host]}, read at every show()
+        self._group_touched = False
 
     # ------------------------------------------------------------------
     # Public API (callable from any thread)
@@ -259,6 +316,7 @@ class SearchPopup:
     def _run(self) -> None:
         try:
             import tkinter as tk
+            from tkinter import ttk
 
             from . import widgets as w
 
@@ -289,8 +347,18 @@ class SearchPopup:
                                           command=self._on_env_changed)
             self._segmented.pack(side="left", padx=(px(10), 0), fill="y")
 
+            # --- group filter (only shown when groups exist) -------------
+            self._group_row = theme.style(tk.Frame(body), "window")
+            w.label(self._group_row, "Gruppo", "hint", size=9).pack(side="left")
+            self._var_group = tk.StringVar(value=ALL_GROUPS)
+            self._group_combo = theme.style(
+                ttk.Combobox(self._group_row, textvariable=self._var_group,
+                             state="readonly", font=theme.font(10)), "combo")
+            self._group_combo.pack(side="left", fill="x", expand=True, padx=(px(8), 0))
+            self._group_combo.bind("<<ComboboxSelected>>", lambda e: self._on_group_changed())
+
             # --- results -------------------------------------------------
-            listbox = w.ListView(body, height=12, detail_width=70)
+            listbox = w.ListView(body, height=12, detail_width=90)
             listbox.pack(fill="both", expand=True, pady=(px(12), 0))
             self._list = listbox
 
@@ -302,9 +370,7 @@ class SearchPopup:
             info.pack(side="left", fill="x", expand=True)
             w.label(info, role="label", size=9, weight="semibold", anchor="w",
                     textvariable=self._var_status).pack(anchor="w")
-            self._hints = w.label(info, "Invio connette  ·  Ctrl+D preferito  ·  "
-                                        "Ctrl+F cerca file  ·  Esc chiude", "hint", size=8,
-                                  anchor="w")
+            self._hints = w.label(info, self.HINTS, "hint", size=8, anchor="w")
             self._hints.pack(anchor="w")
             w.Button(foot, "Connetti", self._confirm, "primary").pack(side="right")
             w.Button(foot, "Annulla", self._hide).pack(side="right", padx=(0, px(8)))
@@ -324,6 +390,8 @@ class SearchPopup:
                 wd.bind("<Control-D>", lambda e: self._toggle_favorite())
                 wd.bind("<Control-f>", lambda e: self._file_search())
                 wd.bind("<Control-F>", lambda e: self._file_search())
+                wd.bind("<Control-g>", lambda e: self._cycle_group())
+                wd.bind("<Control-G>", lambda e: self._cycle_group())
             listbox.bind("<Double-Button-1>", lambda e: self._confirm())
             listbox.bind("<<ListboxSelect>>", self._on_click_select)
             # Row images (status, file icons) depend on the theme.
@@ -379,6 +447,8 @@ class SearchPopup:
         self._favs = AppSettings.favorites()
         self._recents = AppSettings.recents()
         self._active = self.active_hosts()
+        self._groups = AppSettings.groups()
+        self._sync_group_filter()
         self._var_env.set(env)
         self._var_filter.set("")     # also triggers _refresh() via the trace
         self._refresh()
@@ -421,7 +491,8 @@ class SearchPopup:
 
     def _refresh(self, keep_host: Optional[str] = None) -> None:
         rows = build_host_rows(self._envs, self._favs, self._recents,
-                               self._var_filter.get(), self._var_env.get())
+                               self._var_filter.get(), self._var_env.get(),
+                               self._groups, self._var_group.get())
         self._rows = rows
         fill_host_listbox(self._list, rows, self._favs, self._active)
 
@@ -499,6 +570,39 @@ class SearchPopup:
         if 0 <= idx < len(self._rows) and self._rows[idx]["type"] == "sep":
             self._select(self._next_host(idx, 1))
 
+    def _sync_group_filter(self) -> None:
+        """Fill the group combo from the current groups and show it only when
+        there are any. The saved choice is restored when that group still exists."""
+        names = list(self._groups)
+        self._group_combo.configure(values=[ALL_GROUPS] + names)
+        saved = AppSettings.get("search_group")
+        self._var_group.set(saved if saved in names else ALL_GROUPS)
+        self._group_touched = False
+        if names:
+            if not self._group_row.winfo_manager():
+                self._group_row.pack(fill="x", pady=(px(10), 0), before=self._list)
+            self._hints.configure(text=self.HINTS_GROUPS)
+        else:
+            self._group_row.pack_forget()
+            self._hints.configure(text=self.HINTS)
+
+    def _on_group_changed(self) -> None:
+        self._group_touched = True
+        self._refresh()
+        self._entry.focus_set()
+
+    def _cycle_group(self) -> str:
+        """Ctrl+G: next group in the filter (after the last, all of them)."""
+        if not self._groups:
+            return "break"
+        choices = [ALL_GROUPS] + list(self._groups)
+        cur = self._var_group.get()
+        nxt = choices[(choices.index(cur) + 1) % len(choices)] if cur in choices else ALL_GROUPS
+        self._var_group.set(nxt)
+        self._group_touched = True
+        self._refresh()
+        return "break"
+
     def _on_env_changed(self, _event=None) -> None:
         self._env_touched = True
         self._refresh()
@@ -519,6 +623,10 @@ class SearchPopup:
             env = self._var_env.get()
             if env in _ENVS and env != self._initial_env:
                 save_prefs_env(env)
+
+        if self._group_touched:
+            group = self._var_group.get()
+            AppSettings.update(search_group="" if group == ALL_GROUPS else group)
 
         self._hide()
         logging.info("Search selected host: %s", host)

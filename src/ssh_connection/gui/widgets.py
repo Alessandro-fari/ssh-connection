@@ -362,6 +362,60 @@ class SearchEntry(tk.Frame):
 
 
 # ----------------------------------------------------------------------
+# ScrollFrame
+
+class ScrollFrame(tk.Frame):
+    """A vertically scrollable area: build the content inside `.inner`.
+
+    The scrollbar only shows when the content is taller than the area, the
+    mouse wheel scrolls while the pointer is over the area, and the inner
+    frame always has the width of the area (labels wrap, cards stretch)."""
+
+    def __init__(self, parent, surface: str = "bg"):
+        super().__init__(parent, bd=0, highlightthickness=0)
+        theme.style(self, "window", surface)
+        self.canvas = tk.Canvas(self, bd=0, highlightthickness=0, yscrollincrement=px(28))
+        theme.style(self.canvas, "window", surface)
+        self._sb = ttk.Scrollbar(self, orient="vertical", command=self.canvas.yview)
+        self.canvas.configure(yscrollcommand=self._on_scroll)
+        self.canvas.pack(side="left", fill="both", expand=True)
+        self.inner = tk.Frame(self.canvas, bd=0, highlightthickness=0)
+        theme.style(self.inner, "window", surface)
+        self._window = self.canvas.create_window((0, 0), window=self.inner, anchor="nw")
+        self._scrollable = False
+        self.inner.bind("<Configure>", lambda e: self._fit())
+        self.canvas.bind("<Configure>", self._on_canvas_resize)
+        self.bind_all("<MouseWheel>", self._on_wheel, add="+")
+
+    def _fit(self) -> None:
+        self.canvas.configure(scrollregion=(0, 0, self.inner.winfo_reqwidth(),
+                                            self.inner.winfo_reqheight()))
+
+    def _on_canvas_resize(self, event) -> None:
+        self.canvas.itemconfigure(self._window, width=event.width)
+        self._fit()
+
+    def _on_scroll(self, first, last) -> None:
+        self._sb.set(first, last)
+        needed = float(first) > 0.0 or float(last) < 1.0
+        if needed != self._scrollable:
+            self._scrollable = needed
+            if needed:
+                self._sb.pack(side="right", fill="y", before=self.canvas)
+            else:
+                self._sb.pack_forget()
+
+    def _on_wheel(self, event) -> None:
+        if not self._scrollable or not self.winfo_viewable():
+            return
+        under = self.winfo_containing(event.x_root, event.y_root)
+        if under is None or not str(under).startswith(str(self)):
+            return                       # the pointer is over something else
+        steps = -1 if event.delta > 0 else 1
+        self.canvas.yview_scroll(steps * max(1, abs(int(event.delta)) // 120), "units")
+
+
+# ----------------------------------------------------------------------
 # ListView
 
 class ListView(tk.Frame):

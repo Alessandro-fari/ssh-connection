@@ -355,6 +355,133 @@ def test_credentials():
           ConfigLoader.read_maven_credentials_raw(template) == ("", ""))
 
 
+def test_save_keeps_dialog_open():
+    print("\n[4b] Settings dialog: Salva leaves the window open (built hidden, nothing shown)")
+    from ssh_connection.gui import theme
+    from ssh_connection.gui.search_dialog import SearchPopup
+    from ssh_connection.gui.settings_dialog import SettingsDialog
+    cfg = TMP / "keep_config"
+    cfg.write_text(SAMPLE, encoding="utf-8")
+    creds = TMP / "keep_settings.xml"
+    ConfigLoader.save_maven_credentials("u1", "p1", creds)
+    real_path = ConfigLoader.maven_settings_path
+    ConfigLoader.maven_settings_path = staticmethod(lambda: creds)
+    popup = SearchPopup(host_provider=lambda: list(SshConfigParser.parse_ssh_config(cfg).items()),
+                        on_select=lambda h: None)
+    popup.start()
+    done = threading.Event()
+    out = {}
+
+    def on_ui(fn):
+        def wrapped():
+            try:
+                fn()
+            finally:
+                done.set()
+        done.clear()
+        popup.run_on_ui(wrapped)
+        return done.wait(10)
+
+    saved = {}
+    dlg = SettingsDialog(ui_host=popup, host_provider=lambda: list(SshConfigParser.parse_ssh_config(cfg).items()),
+                         version="9", on_save=lambda v: saved.update(v) or None, ssh_config_path=cfg)
+    try:
+        dlg.prewarm()                       # built withdrawn: no window, no focus change
+        on_ui(dlg._load_values)
+
+        # The two rows of buttons of the Gruppi page must fit (equal halves cut "Giu'" off)
+        def measure():
+            top = dlg._top
+            top.update_idletasks()
+            body = dlg._pages["groups"].winfo_children()[-1]
+            out["need"] = {c.grid_info()["column"]: c.winfo_reqwidth() for c in body.winfo_children()
+                           if c.winfo_manager() == "grid" and c.grid_info()["row"] == 2}
+            out["min_cols"] = [int(body.grid_columnconfigure(i)["minsize"]) for i in (0, 1)]
+            out["content"] = (top.wm_minsize()[0] - dlg._sidebar.winfo_reqwidth()
+                              - 2 * int(dlg._content.cget("padx")))
+        on_ui(measure)
+        check("Gruppi page: the left row of buttons (Aggiungi ... Giu') has the width it needs",
+              out["min_cols"][0] >= out["need"][0], str(out))
+        check("Gruppi page: the right row of buttons has the width it needs",
+              out["min_cols"][1] >= out["need"][1], str(out))
+        check("Gruppi page: at the smallest window both columns fit side by side",
+              sum(out["min_cols"]) <= out["content"], str(out))
+        def general_page():
+            from ssh_connection.gui import widgets as ww
+            page = dlg._pages["general"]
+            scrolls = [c for c in page.winfo_children() if isinstance(c, ww.ScrollFrame)]
+            out["has_scroll"] = len(scrolls) == 1
+            texts = []
+
+            def walk(widget):
+                for c in widget.winfo_children():
+                    try:
+                        texts.append(str(c.cget("text")))
+                    except Exception:
+                        pass
+                    walk(c)
+            if scrolls:
+                walk(scrolls[0].inner)
+            out["texts"] = texts
+            out["terminal_in_scroll"] = bool(scrolls) and str(dlg._terminal_combo).startswith(str(scrolls[0]))
+        on_ui(general_page)
+        check("Generale scrolls and holds the notifications and the sessions as sections",
+              out["has_scroll"] and out["terminal_in_scroll"]
+              and all(t in out["texts"] for t in ("Notifiche", "Terminali", "Riconnessione automatica",
+                                                  "Connessioni")), str(out["texts"]))
+        check("the notification and reconnection switches still exist",
+              bool(dlg._notif_vars) and set(dlg._reconnect_vars) == {"TEST", "PROD"})
+        check("there are no separate Notifiche / Sessioni pages any more",
+              not {"notifications", "sessions"} & set(dlg._pages))
+        check("the default window size is not smaller than the minimum",
+              SettingsDialog.DEFAULT_SIZE[0] >= SettingsDialog.MIN_SIZE[0]
+              and SettingsDialog.DEFAULT_SIZE[1] >= SettingsDialog.MIN_SIZE[1])
+        closed = []
+        dlg.SAVED_MESSAGE_MS = 150
+        role = lambda: theme._widgets[str(dlg._error_label)][1]
+
+        def save_ok():
+            dlg._hide = lambda: closed.append(1) or "break"      # spy: must not be called
+            dlg._doc.add_host("TEST", "kept1")
+            dlg._var_user.set("DOM\\u9")
+            dlg._var_password.set("p9")
+            dlg._save()
+            out.update(note=dlg._var_error.get(), role=role(), dirty=dlg._doc.dirty,
+                       host=dlg._doc.host("kept1") is not None, user=dlg._var_user.get(),
+                       pending=dict(dlg._pending_prefs), changes=list(dlg._host_changes))
+        on_ui(save_ok)
+        check("Salva does not close the dialog", closed == [], str(closed))
+        check("a saved note is shown, in the success colour",
+              out["note"] == dlg.SAVED_MESSAGE and out["role"] == "ok", str(out))
+        check("the config and the credentials were written",
+              "Host kept1" in cfg.read_text(encoding="utf-8")
+              and ConfigLoader.read_maven_credentials_raw(creds) == ("DOM\\u9", "p9"))
+        check("working copies reloaded: the config copy is clean, fields show what is on disk",
+              out["dirty"] is False and out["host"] and out["user"] == "DOM\\u9"
+              and out["pending"] == {} and out["changes"] == [], str(out))
+        check("the preferences went through on_save", "keepalive_interval" in saved, str(saved))
+
+        time.sleep(0.4)
+        on_ui(lambda: out.update(later=dlg._var_error.get()))
+        check("the note clears itself", out["later"] == "", out["later"])
+
+        def next_edit_then_error():
+            dlg._doc.add_host("TEST", "kept2")          # edits after a save work as usual
+            out["dirty2"] = dlg._doc.dirty
+            dlg._var_tunnel.set("5")                     # out of range
+            dlg._save()
+            out.update(err=dlg._var_error.get(), role2=role())
+        on_ui(next_edit_then_error)
+        check("a later edit is tracked again (not lost, not saved twice)", out["dirty2"] is True)
+        check("an error stays red and the dialog stays open",
+              out["err"] and out["err"] != dlg.SAVED_MESSAGE and out["role2"] == "error"
+              and closed == [], str(out))
+        check("the failed save wrote nothing more", "Host kept2" not in cfg.read_text(encoding="utf-8"))
+    finally:
+        ConfigLoader.maven_settings_path = real_path
+        popup.stop()
+
+
 def test_dialog_save_and_cancel():
     print("\n[5] Settings dialog: Salva writes, Annulla discards")
     from ssh_connection.gui.search_dialog import SearchPopup
@@ -412,6 +539,8 @@ def test_dialog_save_and_cancel():
             dlg._save()
             out["visible"] = dlg._top.winfo_viewable()
             out["error"] = dlg._var_error.get()
+            out["clean"] = (not dlg._doc.dirty and dlg._doc.host("saved1") is not None
+                            and dlg._var_user.get() == "DOM\\u2")
         on_ui(edit_and_save)
         check("reopening reloads the file (cancelled edit gone)", out["reloaded"])
         text = cfg.read_text(encoding="utf-8")
@@ -423,7 +552,9 @@ def test_dialog_save_and_cancel():
         check("preferences still go through on_save", saved.get("dark_theme") is False, str(saved))
         check("text editor: Chiedi ogni volta by default", saved.get("text_editor") == "",
               str(saved.get("text_editor")))
-        check("dialog closed after save", out["visible"] == 0)
+        check("dialog stays open after save, with the saved note",
+              out["visible"] == 1 and out["error"] == dlg.SAVED_MESSAGE, str(out["error"]))
+        check("after save the working copies are reloaded from disk", out["clean"])
 
         dlg.show()
         time.sleep(0.5)
@@ -488,12 +619,76 @@ def test_dialog_save_and_cancel():
         check("Salva writes the ports of the host",
               "\t# mbean di GWEPS\n\tLocalForward 3152 localhost:3152" in text
               and "9868" not in text and "\t# HSM\n" not in text, out["error"])
+
+        # --- favorite and groups from the host form -------------------------
+        dlg.show()
+        time.sleep(0.5)
+
+        def membership():
+            from ssh_connection.gui.settings_dialog import HostForm
+            dlg._favorites = []
+            dlg._groups = {"Settle": ["stlit1pf01"], "Web": []}
+            form = HostForm(dlg, dlg._doc.host("stlit1tf01"))
+            form.open()
+            out["fav0"] = form._var_fav.get()
+            out["boxes0"] = {g: v.get() for g, v in form._group_vars.items()}
+            form._var_fav.set(True)
+            form._group_vars["Settle"].set(True)
+            form._ok()
+            out["favs1"], out["groups1"] = list(dlg._favorites), {g: list(h) for g, h in dlg._groups.items()}
+
+            # a duplicate name (any case) is refused and nothing is changed
+            form = HostForm(dlg, dlg._doc.host("stlit1tf01"))
+            form.open()
+            out["fav_on"] = form._var_fav.get()
+            out["box_on"] = form._group_vars["Settle"].get()
+            form._var_new_group.set("settle")
+            dirty = dlg._doc.dirty
+            form._ok()
+            out["dup_err"] = form._var_error.get()
+            out["dup_open"] = bool(form._top.winfo_exists())
+            out["dup_untouched"] = (list(dlg._favorites) == ["stlit1tf01"] and dlg._doc.dirty == dirty
+                                    and set(dlg._groups) == {"Settle", "Web"})
+
+            # a new group is created with the host, which leaves Settle and the favorites
+            form._var_new_group.set("Nuovo")
+            form._var_fav.set(False)
+            form._group_vars["Settle"].set(False)
+            form._ok()
+            out["favs2"], out["groups2"] = list(dlg._favorites), {g: list(h) for g, h in dlg._groups.items()}
+
+            # renaming keeps the membership under the new name
+            form = HostForm(dlg, dlg._doc.host("stlit1tf01"))
+            form.open()
+            form._var_fav.set(True)
+            form._vars["name"].set("stlit1tf99")
+            form._ok()
+            out["favs3"], out["groups3"] = list(dlg._favorites), {g: list(h) for g, h in dlg._groups.items()}
+            dlg._hide()
+        on_ui(membership)
+        check("host form starts from the current favorite/group state",
+              out["fav0"] is False and out["boxes0"] == {"Settle": False, "Web": False}, str(out))
+        check("Applica adds the host to the favorites and the ticked group",
+              out["favs1"] == ["stlit1tf01"]
+              and out["groups1"] == {"Settle": ["stlit1pf01", "stlit1tf01"], "Web": []}, str(out))
+        check("reopening the form shows what was set", out["fav_on"] and out["box_on"], str(out))
+        check("a duplicate group name is refused, the form stays open, nothing changes",
+              "settle" in out["dup_err"].lower() and out["dup_open"] and out["dup_untouched"], str(out))
+        check("a new group is created with the host; unticked group and favorite are cleared",
+              out["favs2"] == []
+              and out["groups2"] == {"Settle": ["stlit1pf01"], "Web": [], "Nuovo": ["stlit1tf01"]},
+              str(out))
+        check("renaming the host keeps favorite and groups under the new name",
+              out["favs3"] == ["stlit1tf99"]
+              and out["groups3"]["Nuovo"] == ["stlit1tf99"] and "stlit1tf01" not in str(out["groups3"]),
+              str(out))
     finally:
         ConfigLoader.maven_settings_path = real_path
         popup.stop()
 
 
 def main():
+    import _gui as gui
     AppSettings.path = TMP / "prefs.json"
     try:
         test_model()
@@ -501,7 +696,8 @@ def main():
         test_forwards()
         test_file_format_and_save()
         test_credentials()
-        test_dialog_save_and_cancel()
+        test_save_keeps_dialog_open()
+        gui.run(test_dialog_save_and_cancel)
     finally:
         shutil.rmtree(TMP, ignore_errors=True)
     print(f"\n{len(PASSED)} passed, {len(FAILED)} failed")

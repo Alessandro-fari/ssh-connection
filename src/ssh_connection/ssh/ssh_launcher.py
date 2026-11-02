@@ -9,10 +9,10 @@ from typing import List, Optional, Sequence
 
 from ..config.config_loader import ConfigLoader
 from .. import notifications
-from . import console_themes
+from . import console_themes, terminal_tabs
 from ..config.app_settings import AppSettings
 from .connection_tracker import kill_console, ssh_child_alive, tracker
-from .console_injector import ConsoleInjector
+from .console_injector import ConsoleInjector, _console_lock
 from .ssh_config_parser import SshConfigParser
 
 
@@ -47,13 +47,23 @@ class SshLauncher:
         thread = threading.Thread(target=SshLauncher._connect_sync, args=(name,), daemon=True)
         thread.start()
 
+    # Group the current thread is opening hosts from: its colour/scheme win.
+    _style_ctx = threading.local()
+
     @staticmethod
-    def _connect_sync(name: str) -> None:
+    def _connect_sync(name: str, group: str = "") -> None:
+        SshLauncher._style_ctx.group = group
         try:
             SshLauncher.ensure_route(name)
             SshLauncher._launch(name)
         except Exception as e:
             logging.error(f"Error launching SSH connection to {name}: {e}", exc_info=True)
+        finally:
+            SshLauncher._style_ctx.group = ""
+
+    @staticmethod
+    def _style(name: str) -> dict:
+        return AppSettings.resolved_style(name, getattr(SshLauncher._style_ctx, "group", ""))
 
     @staticmethod
     def ensure_route(name: str) -> None:
@@ -132,6 +142,9 @@ class SshLauncher:
         Return (hostname, port) for `name` from ~/.ssh/config, or None if
         the host has no explicit HostName/Port (e.g. jump hosts).
         """
+        from ..config import inventory
+        if inventory.is_active():
+            return inventory.endpoint(name)      # same answer, without reading text
         hostname = None
         port = None
         in_block = False
@@ -205,6 +218,34 @@ class SshLauncher:
         return shutil.which('ssh') or 'ssh'
 
     @staticmethod
+    def ssh_base_args() -> List[str]:
+        """The ssh executable and, when the JSON inventory is active, `-F
+        <generated config>`: ssh then reads the config the app derives from the
+        JSON and never the user's ~/.ssh/config. Without the inventory it is
+        just the executable, exactly as before. EVERY ssh the app runs (the
+        terminals, `ssh -G`) starts from this."""
+        from ..config import inventory
+        args = [SshLauncher._ssh_executable()]
+        if inventory.is_active():
+            args += ["-F", str(inventory.ssh_config_path())]
+        return args
+
+    @staticmethod
+    def ps_quote(text) -> str:
+        """`text` as a PowerShell single-quoted string (apostrophes doubled)."""
+        return "'" + str(text).replace("'", "''") + "'"
+
+    @staticmethod
+    def ps_ssh() -> str:
+        """The start of an ssh command line typed into a PowerShell console:
+        `& 'ssh.exe'` plus ` -F '<config>'` when the inventory is active."""
+        args = SshLauncher.ssh_base_args()
+        text = "& " + SshLauncher.ps_quote(args[0])
+        if len(args) > 1:
+            text += " " + " ".join([args[1]] + [SshLauncher.ps_quote(a) for a in args[2:]])
+        return text
+
+    @staticmethod
     def environment_of(name: str) -> Optional[str]:
         """'TEST' / 'PROD' section of `name` in ~/.ssh/config, or None."""
         for section, hosts in SshConfigParser.parse_ssh_config().items():
@@ -228,19 +269,18 @@ class SshLauncher:
         label = f"[{env}] {name}" if env else name
         ps = ["$Host.UI.RawUI.WindowTitle='{}'".format(label.replace("'", "''"))]
         if env == "PROD":
+            # PROD always keeps its own scheme and banner: a group's look never
+            # applies here, so a PROD console cannot be mistaken for a TEST one.
             seq = console_themes.osc_sequences(AppSettings.get("prod_console_theme"))
             if seq:
-                # Control characters can't travel on the command line: ESC
-                # and BEL are spelled '|' and '!' (never used by the
-                # sequences) and restored by PowerShell. The screen and the
-                # scrollback are then cleared so they repaint in the new
-                # default colours.
-                seq += "\x1b[2J\x1b[3J\x1b[H"
-                ps.append("[Console]::Write('{}'.Replace('|',[string][char]27)"
-                          ".Replace('!',[string][char]7))".format(
-                              seq.replace("\x1b", "|").replace("\x07", "!")))
+                ps.append(console_themes.powershell_apply(seq))
             ps.append("Write-Host '  PRODUZIONE - {}  ' -BackgroundColor DarkRed "
                       "-ForegroundColor White".format(name.replace("'", "''")))
+        else:
+            scheme = SshLauncher._style(name)["scheme"]
+            seq = console_themes.osc_sequences(scheme) if scheme else None
+            if seq:
+                ps.append(console_themes.powershell_apply(seq))
         return "; ".join(ps) + "; "
 
     @staticmethod
@@ -285,22 +325,34 @@ class SshLauncher:
         # Login hosts accept `~C -L` so forwards added to the config later can
         # be attached to the live session (see add_missing_forwards).
         options = " -o EnableEscapeCommandline=yes" if name.lower().startswith("login") else ""
-        command = f"& '{SshLauncher._ssh_executable()}'{options} {target}"
+        command = f"{SshLauncher.ps_ssh()}{options} {target}"
         if not hidden:
             command = SshLauncher._console_preamble(name) + command
-        process = subprocess.Popen(
-            ['powershell', '-NoExit', '-Command', command],
-            creationflags=subprocess.CREATE_NEW_CONSOLE | subprocess.CREATE_NEW_PROCESS_GROUP,
-            startupinfo=startupinfo,
-            close_fds=True,
-        )
+        pid = None
+        mode = AppSettings.get("terminal_mode")
+        if not hidden and mode != "separate":
+            # A tab of Windows Terminal: the PID is that of the PowerShell
+            # that owns the tab's console (see terminal_tabs).
+            pid = terminal_tabs.launch_tab(
+                name, SshLauncher.environment_of(name), mode, command,
+                tab_color=SshLauncher._style(name)["color"] or None)
+            if pid is None:
+                SshLauncher._tabs_unavailable()
+        if pid is None:
+            process = subprocess.Popen(
+                ['powershell', '-NoExit', '-Command', command],
+                creationflags=subprocess.CREATE_NEW_CONSOLE | subprocess.CREATE_NEW_PROCESS_GROUP,
+                startupinfo=startupinfo,
+                close_fds=True,
+            )
+            pid = process.pid
         if register:
-            tracker.register(name, process.pid)
+            tracker.register(name, pid)
 
         if hidden:
             # Belt-and-braces: Windows Terminal (when default) ignores
             # wShowWindow, so hide the console window explicitly too.
-            ConsoleInjector.hide_console_window(process.pid)
+            ConsoleInjector.hide_console_window(pid)
 
         if secrets is None:
             secrets = [password] if password else []
@@ -310,12 +362,12 @@ class SshLauncher:
         else:
             # Blocks until the prompt(s) appear in THAT console and the
             # secrets are written into its input buffer (focus-independent).
-            if not ConsoleInjector.inject_secrets(process.pid, secrets, timeout=inject_timeout):
+            if not ConsoleInjector.inject_secrets(pid, secrets, timeout=inject_timeout):
                 if hidden:
                     # Nobody can see or close a hidden console: kill it and
                     # forget it, otherwise the failed login keeps looking
                     # "active" and blocks any retry.
-                    SshLauncher.discard(name, process.pid)
+                    SshLauncher.discard(name, pid)
                 return None
 
         want_keepalive = keepalive if keepalive is not None else name.lower().startswith("login")
@@ -325,11 +377,113 @@ class SshLauncher:
             # Runs in background: the shell prompt may take a while to appear.
             threading.Thread(
                 target=SshLauncher._run_keepalive,
-                args=(process.pid, name),
+                args=(pid, name),
                 daemon=True,
             ).start()
 
-        return process.pid
+        return pid
+
+    _tabs_notified = False
+
+    @staticmethod
+    def _tabs_unavailable() -> None:
+        """Tabs were asked for but could not be used: a normal window opened
+        instead. Said once per run, not at every connection."""
+        if SshLauncher._tabs_notified:
+            return
+        SshLauncher._tabs_notified = True
+        notifications.notify(
+            "init", "Schede non disponibili",
+            "Windows Terminal non ha aperto la scheda: uso finestre separate. "
+            "Controlla Impostazioni → Terminale.")
+
+    # ------------------------------------------------------------------
+    # Reconnection
+
+    ESTABLISH_SECONDS = 8.0
+    PROMPT_WAIT_SECONDS = 15.0
+
+    @staticmethod
+    def jump_available(name: str) -> bool:
+        """Whether `name` can be reached through a jump host that is *already*
+        up (its session alive, or its tunnel port open). True for hosts that
+        need no jump host. An automatic reconnection never opens a jump host:
+        that login needs a 2FA token."""
+        jump = SshLauncher._required_jump_host(name)
+        if not jump or tracker.session_alive(jump):
+            return True
+        endpoint = SshLauncher._host_endpoint(name)
+        return bool(endpoint and SshLauncher._port_open(*endpoint))
+
+    @classmethod
+    def reconnect(cls, name: str, auto: bool = False) -> bool:
+        """Reopen the session of `name` (blocking). True once ssh is up.
+
+        If the old console is still open (`powershell -NoExit` outlives ssh)
+        the new ssh is typed into it: same window or tab, same scrollback, no
+        dead tab left behind. Otherwise a new terminal is launched.
+        `auto=True` (the automatic reconnection) never opens a jump host and
+        does not wait for a tunnel: when the jump host or the tunnel is not up
+        it just fails, and the caller tries again later. `auto=False` (the
+        user asked) goes through ensure_route like a normal click."""
+        if tracker.session_alive(name):
+            return True
+        if auto:
+            endpoint = cls._host_endpoint(name)
+            if not cls.jump_available(name) or (
+                    endpoint and not cls._port_open(*endpoint)):
+                logging.info(f"Reconnect {name}: jump host or tunnel not up")
+                return False
+        else:
+            cls.ensure_route(name)
+        pid = tracker.get_pid(name)
+        if pid is not None and cls._reuse_console(pid, name):
+            return cls._established(pid)
+        if pid is not None:
+            cls.discard(name, pid)
+        pid = cls._launch(name)
+        return pid is not None and cls._established(pid)
+
+    @classmethod
+    def _reuse_console(cls, pid: int, name: str) -> bool:
+        """Type the ssh command at the PowerShell prompt of the console `pid`
+        (left at its prompt by the dead ssh) and answer the password prompt."""
+        config = ConfigLoader.load()
+        username, password = config.get_username(), config.get_password()
+        target = f"{username}@{name}" if username else name
+        # Clear-Host first: the old session's last lines ("Connection reset")
+        # would otherwise be read as a failure of the new login.
+        command = f"Clear-Host; {cls.ps_ssh()} {target}"
+        deadline = time.monotonic() + cls.PROMPT_WAIT_SECONDS
+        while time.monotonic() < deadline:
+            if not ConsoleInjector._pid_alive(pid) or ssh_child_alive(pid):
+                return False
+            tail = ConsoleInjector.peek_tail(pid)
+            last = next((l.strip() for l in reversed((tail or "").splitlines())
+                         if l.strip()), "")
+            if last.endswith(">"):
+                with _console_lock:
+                    if not ConsoleInjector._type_into(pid, command):
+                        return False
+                logging.info(f"Reconnecting {name} in console {pid}")
+                return (not password
+                        or ConsoleInjector.inject_secrets(pid, [password], timeout=30.0))
+            time.sleep(0.5)
+        logging.info(f"Console {pid} of {name} never showed a PowerShell prompt")
+        return False
+
+    @classmethod
+    def _established(cls, pid: int) -> bool:
+        """After the secrets are in: ssh must stay up for ESTABLISH_SECONDS
+        without printing a failure."""
+        deadline = time.monotonic() + cls.ESTABLISH_SECONDS
+        while time.monotonic() < deadline:
+            if not ssh_child_alive(pid):
+                return False
+            if ConsoleInjector.failure_in(ConsoleInjector.peek_tail(pid) or ""):
+                return False
+            time.sleep(1.0)
+        return ssh_child_alive(pid)
 
     # Seconds after typing the keepalive to check it actually took over.
     KEEPALIVE_VERIFY_SECONDS = 5.0

@@ -144,7 +144,9 @@ class MenuBitmaps:
         """
         Decorate `hmenu` according to `plan`: a list of
         (top_index, key_or_None, child_keys_or_None); child keys apply to
-        the submenu at that position (None entries are skipped).
+        the submenu at that position (None entries are skipped). A child
+        may itself be a `(key_or_None, grandchild_keys)` tuple: a nested
+        submenu (the groups menu), decorated the same way.
         """
         for top_index, key, children in plan:
             if key:
@@ -152,6 +154,5 @@ class MenuBitmaps:
             if children:
                 sub = user32.GetSubMenu(hmenu, top_index)
                 if sub:
-                    for child_index, child_key in enumerate(children):
-                        if child_key:
-                            self._set_item_bitmap(sub, child_index, child_key)
+                    self.apply_plan(sub, [(i, *(c if isinstance(c, tuple) else (c, None)))
+                                          for i, c in enumerate(children)])

@@ -2,8 +2,10 @@ import ctypes
 import logging
 import os
 import threading
+import time
 from ctypes import wintypes
 from pathlib import Path
+from typing import Callable, Dict, Iterable, List, Mapping, Sequence, Tuple
 
 import pystray
 from PIL import Image, ImageDraw
@@ -11,6 +13,7 @@ from PIL import Image, ImageDraw
 from .. import notifications
 from ..__version__ import __version__
 from ..config import autostart
+from ..config import inventory_setup
 from ..config.app_settings import AppSettings
 from ..ssh.connection_tracker import tracker
 from ..ssh.ssh_config_parser import SshConfigParser
@@ -39,6 +42,44 @@ _GUI_POPUPMENUMODE = 0x00000010
 _GUI_MENU_FLAGS = _GUI_INMENUMODE | _GUI_SYSTEMMENUMODE | _GUI_POPUPMENUMODE
 
 
+def group_entries(groups: Mapping[str, Sequence[str]],
+                  env_of: Mapping[str, str]) -> List[Tuple[str, List[str]]]:
+    """[(group, hosts)] in display order, keeping only hosts still defined in
+    ~/.ssh/config (`env_of`) and dropping groups left empty."""
+    out = []
+    for name, hosts in groups.items():
+        present = [h for h in hosts if h in env_of]
+        if present:
+            out.append((name, present))
+    return out
+
+
+def hosts_to_open(hosts: Iterable[str], active: Iterable[str]) -> List[str]:
+    """The group's hosts that are not connected yet."""
+    active = set(active)
+    return [h for h in hosts if h not in active]
+
+
+def prod_hosts(hosts: Iterable[str], env_of: Mapping[str, str]) -> List[str]:
+    """The PROD hosts among `hosts` (`env_of` values: 'test' / 'prod')."""
+    return [h for h in hosts if env_of.get(h, "").lower() == "prod"]
+
+
+def dropped_hosts(active: Iterable[str], alive: Callable[[str], bool]) -> List[str]:
+    """Hosts whose window is still open but whose ssh is gone (a dropped
+    session), jump hosts excluded: their login needs the 2FA token, so they
+    are reopened with Init, not from here. Sorted, case-insensitively."""
+    return sorted((h for h in active
+                   if not h.lower().startswith("login") and not alive(h)),
+                  key=str.lower)
+
+
+def confirm_prod_message(group: str, prod: Sequence[str]) -> str:
+    return (f"Il gruppo \"{group}\" contiene host di PRODUZIONE:\n\n"
+            + "\n".join(f"  \u2022 {h}" for h in prod)
+            + "\n\nAprire comunque tutte le connessioni del gruppo?")
+
+
 class TrayIconManager:
     """System tray icon manager for SSH connection management.
 
@@ -53,16 +94,20 @@ class TrayIconManager:
     so similarly named test/prod machines are hard to confuse.
 
     Top of the menu: the user's favorites (directly clickable, same status
-    bitmaps) and a "Recenti" submenu with the last hosts connected to.
+    bitmaps) and a "Recenti" submenu with the last hosts connected to. Then a
+    "Gruppi" submenu (only when groups exist): one submenu per group with
+    "Apri tutti" and the group's hosts, with the bitmap of their own
+    environment (the group axis is independent of TEST/PROD).
     """
 
     REFRESH_SECONDS = 2.0
+    GROUP_OPEN_PAUSE = 0.5      # seconds between the hosts of "Apri tutti"
 
     def __init__(self):
         self.icon = None
         self.host_map = {}
         self._stop_event = threading.Event()
-        self._last_state = None  # (config_mtime, frozenset(active_hosts))
+        self._last_state = None  # (config_mtime, prefs_mtime, active, dropped, json_mtime)
         self._bitmaps = None
         self._bitmap_plan = []  # [(top_index, key, [child_keys])]
         self._hotkey = None
@@ -70,6 +115,7 @@ class TrayIconManager:
         self._settings_dialog = None
         self._file_search = None
         self._monitor = None
+        self._groups_opening = set()      # groups with an "Apri tutti" running
         try:
             from .win32_menu_bitmaps import MenuBitmaps
             self._bitmaps = MenuBitmaps()
@@ -146,6 +192,27 @@ class TrayIconManager:
         if favorites or recents:
             items_out.append(pystray.Menu.SEPARATOR)
 
+        # Groups: Gruppi > <group> > "Apri tutti" + hosts. Plan children of a
+        # nested submenu are (key, [grandchild keys]) tuples.
+        groups = group_entries(AppSettings.groups(), env_of)
+        if groups:
+            group_children = []
+            group_items = []
+            for name, hosts in groups:
+                n_active = sum(1 for h in hosts if h in active)
+                title = f"{name} ({n_active} attive)" if n_active else name
+                sub = [pystray.MenuItem("Apri tutti", self._make_open_group_callback(name)),
+                       pystray.Menu.SEPARATOR]
+                keys = [None, None]
+                for h in hosts:
+                    sub.append(pystray.MenuItem(h, make_connect_callback(h)))
+                    keys.append(status_key(h))
+                group_items.append(pystray.MenuItem(title, pystray.Menu(*sub)))
+                group_children.append((None, keys))
+            plan.append((len(items_out), None, group_children))
+            items_out.append(pystray.MenuItem("Gruppi", pystray.Menu(*group_items)))
+            items_out.append(pystray.Menu.SEPARATOR)
+
         for section in ("TEST", "PROD"):
             hosts = self.host_map.get(section)
             if not hosts:
@@ -177,6 +244,14 @@ class TrayIconManager:
             f"Cerca host...	{self._hotkey_label()}",
             self._open_search_top))
         items_out.append(pystray.MenuItem("Cerca file...", self.open_file_search))
+        # Dropped sessions (ssh gone, window still open): one click reopens
+        # them in the same window. Shown only when there is something to do.
+        dropped = dropped_hosts(active, tracker.session_alive)
+        if dropped:
+            items_out.append(pystray.MenuItem(
+                f"Riconnetti ({len(dropped)} cadute)",
+                pystray.Menu(*[pystray.MenuItem(h, self._make_reconnect_callback(h))
+                               for h in dropped])))
         items_out.append(pystray.Menu.SEPARATOR)
         items_out.append(pystray.MenuItem("Init TEST", self.run_init_test))
         items_out.append(pystray.MenuItem("Init PROD", self.run_init_prod))
@@ -221,7 +296,18 @@ class TrayIconManager:
             prefs_mtime = AppSettings.path.stat().st_mtime
         except OSError:
             prefs_mtime = None
-        return (mtime, prefs_mtime, frozenset(tracker.active_hosts()))
+        try:
+            # With the JSON inventory the shared preferences, favorites and groups
+            # live in it and do not change the generated ssh config: its own mtime
+            # is what tells that somebody edited them.
+            from ..config import inventory
+            json_path = inventory.inventory_path() if inventory.is_active() else None
+            json_mtime = json_path.stat().st_mtime_ns if json_path else None
+        except OSError:
+            json_mtime = None
+        active = tracker.active_hosts()
+        return (mtime, prefs_mtime, frozenset(active),
+                frozenset(dropped_hosts(active, tracker.session_alive)), json_mtime)
 
     def _menu_is_open(self) -> bool:
         """True while the tray popup menu is displayed to the user.
@@ -250,6 +336,9 @@ class TrayIconManager:
         while not self._stop_event.wait(self.REFRESH_SECONDS):
             if self.icon is None:
                 continue
+            # JSON inventory: a balloon when it turns invalid / valid again (the
+            # last good version stays in use); one `stat` per tick.
+            inventory_setup.poll()
             # Never touch the menu while the user has it open — it would
             # flicker. The change is picked up on the next tick after it closes
             # (state != _last_state keeps it pending).
@@ -259,7 +348,7 @@ class TrayIconManager:
             if state != self._last_state:
                 self._last_state = state
                 try:
-                    active_count = len(state[-1])
+                    active_count = len(state[2])      # state[3] = dropped sessions
                     self.icon.icon = self.create_icon_image(active_count)
                     self.icon.title = (
                         f"SSH Connection Manager — {active_count} connessioni attive"
@@ -284,7 +373,9 @@ class TrayIconManager:
         except Exception as e:
             logging.error(f"Settings dialog failed, opening SSH config: {e}", exc_info=True)
             try:
-                os.startfile(SshConfigParser.get_config_path())
+                from ..config import inventory
+                os.startfile(inventory.inventory_path() if inventory.is_active()
+                             else SshConfigParser.get_config_path())
             except Exception as e2:
                 logging.error(f"Error opening SSH config: {e2}")
 
@@ -361,6 +452,70 @@ class TrayIconManager:
                      f"notifications={values.get('notifications')}, "
                      f"dark_theme={values.get('dark_theme')}")
         return None
+
+    def _make_open_group_callback(self, group: str):
+        return lambda icon, item: self.open_group(group)
+
+    @staticmethod
+    def confirm_prod_group(group: str, prod: Sequence[str]) -> bool:
+        """Ask before opening a group that contains PROD hosts. A native
+        MessageBox on the caller's thread (never the Tk or the tray one)."""
+        MB_YESNO, MB_ICONWARNING, MB_DEFBUTTON2, MB_TOPMOST = 0x4, 0x30, 0x100, 0x40000
+        IDYES = 6
+        answer = ctypes.windll.user32.MessageBoxW(
+            0, confirm_prod_message(group, prod), "SSH Connection Manager - PRODUZIONE",
+            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_TOPMOST)
+        return answer == IDYES
+
+    def _make_reconnect_callback(self, host: str):
+        return lambda icon, item: self.reconnect_host(host)
+
+    def reconnect_host(self, host: str) -> None:
+        """"Riconnetti": reopen a dropped session in its own window (the
+        monitor runs it on a worker thread, once per host, and notifies the
+        outcome). Without a running monitor the launcher does it directly."""
+        logging.info(f"Reconnect requested from the menu: {host}")
+        if self._monitor is not None:
+            self._monitor.reconnect(host)
+            return
+        threading.Thread(target=SshLauncher.reconnect, args=(host,), daemon=True,
+                         name=f"Reconnect-{host}").start()
+
+    def open_group(self, group: str) -> None:
+        """"Apri tutti": connect the group's hosts that are not active yet.
+        One worker thread per group, hosts one after the other: the first one
+        launches the jump host login and the following ones find it already
+        registered, so a login is never opened twice."""
+        if group in self._groups_opening:
+            logging.info(f"Group {group}: Apri tutti already running")
+            return
+        self._groups_opening.add(group)
+        threading.Thread(target=self._open_group_worker, args=(group,), daemon=True,
+                         name=f"OpenGroup-{group}").start()
+
+    def _open_group_worker(self, group: str) -> None:
+        try:
+            host_map = SshConfigParser.parse_ssh_config()
+            env_of = {h: sec.lower() for sec in ("TEST", "PROD") for h in host_map.get(sec, [])}
+            hosts = dict(group_entries(AppSettings.groups(), env_of)).get(group, [])
+            hosts = hosts_to_open(hosts, tracker.active_hosts())
+            if not hosts:
+                return
+            prod = prod_hosts(hosts, env_of)
+            if prod and not self.confirm_prod_group(group, prod):
+                logging.info(f"Group {group}: opening cancelled by the user")
+                return
+            logging.info(f"Group {group}: opening {', '.join(hosts)}")
+            for host in hosts:
+                if host in tracker.active_hosts():
+                    continue
+                AppSettings.add_recent(host)
+                SshLauncher._connect_sync(host, group)
+                time.sleep(self.GROUP_OPEN_PAUSE)
+        except Exception as e:
+            logging.error(f"Opening group {group} failed: {e}", exc_info=True)
+        finally:
+            self._groups_opening.discard(group)
 
     def connect_to_host(self, host: str) -> None:
         """Connect to specified SSH host (non-blocking)"""
@@ -502,6 +657,9 @@ class TrayIconManager:
             # Tray balloons for Init results and session problems
             # (filtered by the per-kind switches in the settings).
             notifications.set_sink(self._notify)
+            # What the inventory start-up has to say (first migration, or why it is
+            # not in use): once the icon is running, like the hotkey notice below.
+            threading.Timer(3.5, inventory_setup.announce).start()
             try:
                 autostart.refresh_path()
             except Exception as e:

@@ -9,6 +9,318 @@ annotati nella voce stessa. Formato ispirato a [Keep a Changelog](https://keepac
 
 ## [Non rilasciato]
 
+- **2026-11-02** — **Aperto da un gruppo, la scheda prende colore e schema di quel gruppo.**
+  *Perché*: un host in più gruppi prendeva sempre lo stile del primo gruppo che lo imposta, anche
+  se lo si apriva da un altro. *Cosa*: `AppSettings.resolved_style(host, prefer)` mette prima il
+  gruppo indicato; `SshLauncher._connect_sync(name, group)` lo passa (per thread) a colore della
+  linguetta e schema; "Apri tutti" del gruppo lo usa. Aperture da popup/menu host restano com'erano.
+  *Nota*: un gruppo senza colore (es. Test senza stile) non colora nulla: il colore va impostato sul gruppo.
+
+- **2026-11-02** — **Inventario JSON al posto di `~/.ssh/config` (Fasi 1, 2a, 2b).**
+  *Perché*: un solo file leggibile e modificabile da più persone (anche su cartella di rete) con host,
+  jump host, tunnel, porte inoltrate, descrizioni, regole wildcard, gruppi e preferenze; `~/.ssh/config`
+  non viene mai toccato né cancellato.
+  - *Fase 1 — modello e migrazione* (`config/inventory.py`, `inventory_migrate.py`): schema v1 (chiavi
+    sconosciute preservate), `InventoryDocument` con la stessa API di `SshConfigDocument` più
+    `snapshot()`/`restore()`; l'app genera un proprio ssh config (`~/.ssh_connection/ssh_config`) usato con
+    `ssh -F`; migrazione da `~/.ssh/config` rifiutata se `ssh -G` mostra anche una sola differenza.
+  - *Fase 2a — collegamento* (`config/inventory_setup.py`, launcher, monitor, `remote_files`, `AppSettings`,
+    tray, `main.py`): all'avvio si attiva il JSON scelto (`--inventory`, puntatore locale `inventory_path`,
+    `$SSHCM_INVENTORY`, `~/.ssh_connection/ssh-connection.json`) o, se manca, lo si crea migrando
+    (`--migrate` fa solo questo). Un JSON non valido non viene attivato né toccato. `SshLauncher.ssh_base_args()`
+    aggiunge `-F` in tutti i punti che lanciano ssh. Le preferenze condivise stanno nel JSON, quelle personali
+    (`recents`, `file_search_paths`, `search_env`, `search_group`, `text_editor`) restano locali; scrittura
+    read-modify-write con 3 tentativi, errori in `AppSettings.last_error`. La tray avvisa se il JSON diventa
+    invalido/valido a runtime. Fix: il contatore dell'icona contava le sessioni cadute invece delle attive.
+  - *Fase 2b — Impostazioni e backup*: in Generale la sezione "File di configurazione" (percorso, Cambia,
+    Apri, "Migra"; il cambio vale al riavvio); pagina Host/HostForm su `InventoryDocument` (rifiuta il
+    salvataggio se un altro ha cambiato gli host nel frattempo); Info apre il JSON. Backup: sezione `inventory`
+    (`ssh_config` e `inventory` intercambiabili in import, vecchi backup convertiti con verifica `ssh -G`,
+    sostituisci/unisci, ripristino dal `.bak` se un passo fallisce) e merge di `group_styles` / `color_schemes`.
+  *Verifica*: `ssh.exe` vero (anche sul tuo `~/.ssh/config`, in sola lettura: 54 host, 0 differenze);
+  test_inventory (175), test_inventory_wiring (82), test_inventory_settings (49), test_backup (116).
+  *Non provato*: avvio reale con `run.py`, aspetto a schermo delle nuove sezioni, file dialog/conferme, riavvio
+  con percorso cambiato, terminale lanciato davvero con `-F`, cartelle di rete.
+  *Limiti*: nessun lock su rete (conflitto = confronto di hash); JSON invalido all'avvio non si riattiva da solo.
+  *Nota*: il primo avvio col nuovo codice crea il JSON e migra; Init TEST/PROD va rifatto; l'exe non è
+  ricostruito (`py build_release.py`).
+
+- **2026-11-02** — **Colore e schema terminale per i gruppi; tutti i temi di Windows Terminal.**
+  *Perché*: riconoscere a colpo d'occhio un gruppo di host e usare gli stessi schemi di Windows
+  Terminal invece di uno solo.
+  - *Catalogo* (`console_themes.py`): integrati (i 14 schemi del `defaults.json` di Windows Terminal
+    1.24, copiati dal file vero, più Ubuntu-ColorScheme) < Windows Terminal (`defaults.json` del
+    pacchetto installato, trovato dal registro `PackagedCom\Package` perché la cartella WindowsApps non
+    si elenca ma i file si leggono, poi i `settings.json` pacchettizzato e non) < Preview <
+    Frammenti (`Fragments\**\*.json`) < Importati: a parità di nome vince l'ultimo. I file sono JSONC
+    (commenti, virgole finali): parser che rispetta le stringhe. Lettura permissiva (un colore non
+    valido si salta), import severo.
+  - *Import* (Impostazioni → Aspetto → Importa...): file o testo incollato; accetta uno schema, una
+    lista, `{"schemes": [...]}` o un `settings.json`; richiede nome, sfondo, primo piano e i 16 colori
+    (#RGB o #RRGGBB). Un nome già in uso non si sovrascrive: colori uguali = già presente, diversi =
+    suffisso "(importato)". Gli importati stanno in `color_schemes`.
+  - *Stile del gruppo* (`group_styles`): colore e schema. Vale per gli host TEST (non PROD); su PROD
+    restano lo schema di produzione, il banner e la scheda rossa. In più gruppi vince, campo per
+    campo, il primo che lo imposta. Il colore è la `--tabColor` delle schede di Windows Terminal e il
+    pallino nella lista dei gruppi. Uno schema sconosciuto su un PC vale "nessuno schema".
+  - *Impostazioni*: tavolozza + esadecimale + "Altro..." e selettore schema con anteprima in Gruppi; il
+    tema PROD usa il catalogo; "Importa..." / "Rimuovi..." in Aspetto. Tutto sulle copie di lavoro,
+    scritto con Salva; rinominare/eliminare un gruppo sposta/toglie il suo stile.
+  - *Fonti su questa macchina*: 15 schemi (i 14 di `defaults.json` + Ubuntu-ColorScheme dal
+    `settings.json`); Preview non installato; i frammenti presenti non hanno schemi.
+  - *Note*: il colore del gruppo non si applica alle finestre separate (solo alle schede); a 920 px
+    di larghezza la pagina Aspetto è larga circa 43 px più dell'area utile (a 1040 sta; la pagina
+    non scorre). Non provato a schermo né con una scheda vera di Windows Terminal. Il backup in
+    modalità "unisci" sostituisce ancora stili e schemi per intero (da correggere insieme al resto del
+    backup). *Test*: `test_group_styles.py` (113).
+
+- **2026-11-02** — **Impostazioni: Notifiche e Sessioni dentro Generale (con scorrimento).**
+  *Perché*: richiesta dell'utente, meno pagine nella barra laterale e tutte le impostazioni
+  di uso comune in un posto solo.
+  *Come*: le pagine "Notifiche" e "Sessioni" non esistono più; `_page_general` ora contiene, in
+  quest'ordine, le impostazioni di prima, **Connessioni**, **Notifiche** (`_section_notifications`) e
+  **Terminali / Riconnessione automatica** (`_section_sessions`). I widget e le variabili hanno
+  gli stessi nomi (`_notif_vars`, `_var_terminal`, `_reconnect_vars`), quindi caricamento, salvataggio,
+  import e test non cambiano. Le pagine non scorrevano e Generale non entrava più nella finestra:
+  nuovo componente `widgets.ScrollFrame` (Canvas + barra, che compare solo quando serve, rotella del
+  mouse solo con il puntatore sopra l'area, l'area interna ha sempre la larghezza della finestra;
+  colori seguono il tema).
+  *Test*: nel test del dialog costruito nascosto (Generale scorre e contiene le sezioni, i widget
+  esistono, le due pagine non ci sono più); `test_backup` aggiornato (le pagine attese).
+
+- **2026-11-02** — **Finestre modali: non compaiono più a sinistra per poi saltare al centro.**
+  *Sintomo*: confermando "Elimina..." o "Nuova cartella..." la finestra nasceva a sinistra e si
+  spostava al centro.
+  *Causa*: le finestre del browser file nascevano visibili alla posizione predefinita e `_place`
+  le centrava dopo. `theme.toplevel` (barra del titolo scura) chiama `update_idletasks()`, che mostra
+  la finestra già alla creazione; nasconderla con `withdraw()` rischiava di far perdere il tema alla
+  barra del titolo.
+  *Fix*: `theme.hide_until_placed(win)` la crea **trasparente** (`-alpha 0`) e `theme.reveal(win)` la
+  rende opaca dopo `geometry(...)`. Applicato a tutte le finestre di `transfer_dialog.py` (`_window` /
+  `_place`: conferma eliminazione, nuova cartella, revisione upload, conflitti, host su PROD, modifiche,
+  avanzamento) e al selettore "Apri con" (`text_editor.py`).
+  Applicato anche alle tre modali di `settings_dialog.py` (form host, form porta, import).
+  *Test*: la finestra è trasparente prima di `_place` e opaca dopo (provato su una finestra tenuta
+  nascosta, quindi senza mostrare nulla). Non verificato a occhio che il salto sia sparito.
+
+- **2026-11-02** — **Browser file: "Nuova cartella..." ed "Elimina...".**
+  - *Nuova cartella* (pulsante, menu contestuale): chiede il nome in una finestra a tema che
+    convalida mentre scrivi (`folder_name_error`: non vuoto, niente `/`, `.` o `..`, niente
+    caratteri di controllo, massimo 255 byte) e crea la cartella nella cartella aperta con
+    permessi 0755 (`RemoteSession.make_folder`). Rifiuta un nome già occupato anche da un file.
+    Non si crea dai risultati di una ricerca. Su PROD serve digitare il nome host, come per ogni
+    scrittura.
+  - *Elimina* (pulsante, menu contestuale, tasto Canc): lavora su tutta la selezione. Prima mostra
+    una conferma con l'elenco di ciò che va via e l'avviso che è **definitivo** (sul server non c'è
+    cestino); su PROD serve anche digitare l'host; il focus parte su Annulla.
+    `RemoteSession.delete` elimina file, collegamenti e cartelle **vuote**, uno alla volta: un
+    errore non ferma gli altri e finisce nel riepilogo (finestra con i motivi).
+  - *Sicurezza* (decisioni): mai ricorsivo (una cartella con dentro qualcosa è rifiutata con
+    "la cartella non è vuota"); un collegamento si elimina da solo e **mai** la sua destinazione,
+    anche quando l'elenco lo mostra come cartella (`lstat`, non `stat`); `delete_refusal` rifiuta la
+    radice in qualsiasi scrittura (`/`, `//`, `///`: POSIX non normalizza `//` e il primo test lo
+    lasciava passare), i percorsi relativi e quelli con `.` o `..`.
+  - Dai risultati di una ricerca si può eliminare: le righe tolte spariscono dall'elenco senza
+    rifare la ricerca. Dalla cartella aperta l'elenco si ricarica.
+  - *Test*: `test_remote_transfer.py` +36 (logica con finto SFTP: nomi, rifiuti, collegamenti,
+    cartelle piene, annullamento, permessi; finestra costruita **nascosta** con conferme
+    simulate, mai mostrata). Il finto server ora elenca anche le sottocartelle come il vero SFTP.
+    Le due finestre nuove (`NameDialog`, `DeleteConfirm`) non sono state viste a schermo.
+
+- **2026-11-02** — **Impostazioni: la pagina Gruppi non tronca più "Giù"; finestra più larga.**
+  *Sintomo* (da screenshot): nella pagina Gruppi la fila "Aggiungi · Rinomina · Elimina · Su · Giù"
+  perdeva l'ultimo pulsante alla dimensione di apertura (960 px).
+  *Causa* (misurata, scala 100%): le due colonne erano uguali (`uniform`), circa 337 px ciascuna, ma la
+  fila di sinistra ne chiede 387 (quella di destra 216).
+  *Fix* (`settings_dialog.py`): le colonne non sono più uniformi; ognuna ha come larghezza minima
+  quella *misurata* della propria fila di pulsanti (`winfo_reqwidth`), quindi vale a qualsiasi scala
+  DPI. Dimensioni in `SettingsDialog.DEFAULT_SIZE = (1040, 680)` (era 960×680) e
+  `MIN_SIZE = (920, 600)` (era 860×600): a 920 le due colonne (615 px) entrano ancora affiancate.
+  *Test*: 4 controlli nel test nascosto del dialog (nessuna finestra mostrata): le due file hanno la
+  larghezza che serve, a finestra minima entrano affiancate, il default non è sotto il minimo.
+  *Nota*: le altre pagine non sono state riviste a questa larghezza.
+
+- **2026-11-02** — **Impostazioni: "Salva" non chiude più la finestra.**
+  *Perché*: ogni salvataggio richiudeva il dialog e obbligava a riaprirlo per fare la modifica
+  successiva (o per ricontrollare). Ora resta aperto finché non si preme Annulla o la X.
+  *Come* (`settings_dialog.py`): dopo un salvataggio riuscito `_save` richiama `_load_values()`,
+  cioè ricarica le copie di lavoro da ciò che è ora su disco (copia del config pulita, campi
+  credenziali come scritti, nessuna modifica pendente né import in sospeso, quindi una modifica
+  successiva viene tracciata di nuovo e non si salva due volte), e mostra nel piè di pagina
+  "Impostazioni salvate." in verde (nuovo ruolo `ok` in `theme.py`), che sparisce da solo dopo 4 s.
+  Un errore resta rosso e il dialog aperto come prima (`_sync_footer_role` sceglie il colore).
+  *Nota*: il pulsante resta "Annulla"; dopo un salvataggio chiude semplicemente la finestra.
+  *Test*: nuovo `test_save_keeps_dialog_open` in `test_config_editor.py` (9 controlli), costruisce il
+  dialog nascosto e non mostra nulla, quindi gira anche senza `--gui`. Aggiornati i due test GUI
+  che assumevano la chiusura (`test_config_editor`, `test_settings_monitor`): non rieseguiti con
+  `--gui` in questa sessione, per non rubare il focus.
+
+- **2026-11-02** — **Test: quelli che aprono finestre girano solo con `--gui`.**
+  *Perché*: i test dei dialog creavano popup Tk e console vere (`test_console_injection`), rubando
+  il focus a chi lavora sulla stessa macchina; in più, con qualcuno che usa tastiera e mouse nel
+  frattempo, diventavano instabili (un controllo sul dialog di revisione dell'upload è fallito
+  una volta e `test_features` un'altra, per poi passare al giro dopo senza cambiare codice).
+  *Come*: `tests/_gui.py` espone `gui.run(test)`, che esegue il test solo con `--gui` o con
+  `SSHCM_GUI_TESTS=1` e altrimenti stampa "skipped". Saltati di default: `test_dialog_groups_backup_import`,
+  `test_dialog_save_and_cancel`, `test_popup` (gruppi), `test_dialogs` / `test_file_window` /
+  `test_tail_window`, `test_popup_and_settings_dialog`, `test_file_search_dialog`,
+  `test_console_injection` e tutto `test_token_dialog.py`. `test_terminal_tabs.py --real` era già opzionale.
+  *Nota*: nessun test è stato cancellato (molti file sono nuovi e non ancora in git); la copertura delle
+  finestre c'è ancora, ma va chiesta. Prima di una release conviene un giro con `--gui` a macchina libera:
+  l'ultimo giro completo (tutti verdi) è stato fatto prima di questa modifica.
+
+- **2026-11-02** — **Preferito e gruppi dal form dell'host; diagnostica dei crash.**
+  - *Form host* (Impostazioni → Host → Aggiungi / Modifica): nuova sezione **Preferiti e gruppi** con
+    l'interruttore "Nei preferiti", una casella per ogni gruppo esistente (un host può stare in più
+    gruppi) e il campo "Nuovo gruppo" che crea il gruppo e ci mette l'host. Come il resto del dialog
+    lavora sulle copie di lavoro e si scrive con Salva. Un nome di gruppo già esistente (senza
+    distinguere maiuscole) è rifiutato *prima* di toccare il config, quindi il form resta aperto
+    e non cambia nulla. Se l'host viene rinominato, preferito e gruppi lo seguono.
+  - *Perché la diagnostica* (`diagnostics.py`, attivata da `main.py`): durante la prova con `run.py`
+    il processo è sparito alle 13:57:52, subito dopo l'apertura della scheda di un host aggiunto a
+    mano, **senza traceback**, senza evento di crash in Windows e senza riga di uscita nel log.
+    *Causa non accertata.* Ipotesi principale: l'iniezione della password fa `AttachConsole`
+    sulla console altrui e, se quella console viene chiusa mentre siamo agganciati, Windows manda
+    `CTRL_CLOSE_EVENT` anche a noi e il processo termina in silenzio (nessun
+    `SetConsoleCtrlHandler` nel codice; il rischio esisteva già, ma schede e "Apri tutti" lo
+    espongono di più). Un esperimento per riprodurlo non è stato conclusivo (la chiusura della
+    finestra di Windows Terminal da `WM_CLOSE` non ha avuto effetto).
+    *Cosa lascia ora l'app*: `~/ssh_connection_crash.log` con lo stack Python di un crash nativo
+    (`faulthandler`), le eccezioni non gestite (anche nei thread) nel log normale, ogni evento di
+    console ricevuto (`Console control event received: CTRL_CLOSE_EVENT ...`) e la riga
+    `Process exiting normally (atexit)` all'uscita pulita. Nessun cambio di comportamento (il
+    gestore restituisce False). Se la riga `atexit` manca e non c'è né un evento di console né un
+    traceback, il processo è stato ucciso dall'esterno.
+  - *Possibile rimedio strutturale, non fatto*: eseguire l'iniezione in un sottoprocesso breve, così
+    che un'eventuale morte per console chiusa non porti giù l'app.
+  - *Nota operativa*: quando l'app muore, le console nascoste dei login di Init restano vive e
+    orfane (tunnel ancora aperti ma invisibili all'app). I click normali funzionano (la porta è già
+    aperta), un nuovo Init invece si scontra con le porte occupate.
+  - *Test*: `test_config_editor.py` 87 (+6), `test_diagnostics.py` 13.
+
+- **2026-11-02** — **Gruppi anche in "Cerca file", gruppo ricordato, voce "Riconnetti" nel tray.**
+  Chiude tre punti rimasti aperti dalla funzione Gruppi / Riconnessione.
+  - *"Cerca file"*: il pannello host ha lo stesso combo "Tutti i gruppi" del popup (visibile solo
+    se esistono gruppi). Se l'host richiesto non è nel gruppo salvato il filtro torna a "Tutti i
+    gruppi", come già avviene per l'ambiente, così l'host selezionato resta visibile.
+  - *Gruppo ricordato*: nuova preferenza `search_group` (stringa, `""` = tutti), condivisa da
+    popup e "Cerca file". Nel popup si salva solo con un cambio esplicito *e* un host confermato
+    (stesso criterio di `search_env`); in "Cerca file" si salva al cambio, perché lì non c'è un
+    passo di conferma. Un gruppo salvato che non esiste più si ignora (torna "Tutti i gruppi").
+    Sostituisce il comportamento precedente (gruppo azzerato a ogni apertura).
+  - *"Riconnetti (N cadute)"*: sottomenu del tray, dopo "Cerca file...", che compare solo se c'è
+    una sessione caduta (ssh morto, finestra ancora aperta: `tracker.is_active` ma non
+    `session_alive`). Jump host esclusi (serve il token: si usa Init). Il clic passa da
+    `SessionMonitor.reconnect(host)` (un solo tentativo alla volta per host, notifica l'esito) e
+    riapre la sessione nella stessa finestra. La lista entra nello stato del refresh loop, altrimenti
+    il menu non si ridisegnerebbe quando una sessione cade.
+  - *Nota*: per ~1 s dopo l'avvio di un terminale l'host può comparire tra le cadute (la console
+    c'è, ssh non ancora); la riconnessione non scrive mai in una sessione viva
+    (`SshLauncher.reconnect` esce subito se `session_alive`).
+  - *Test*: `test_groups.py` 67 (+13), `test_theme_file_search.py` 103 (+5).
+
+- **2026-11-02** — **Browser file: salva sul server, "Segui file" (tail -f) e trasferimenti in blocco.**
+  *Perché*: "Apri" dava solo una copia in sola lettura e i log si leggevano a scatti.
+  - **Salva modifiche...**: accanto a ogni copia aperta resta un marker (host, percorso, size/mtime
+    e hash scaricati). Una copia modificata non viene più cancellata alla chiusura dell'editor né
+    da `purge_open_dir` (7 giorni). Il caricamento non è mai automatico: diff col file attuale del
+    server, avvisi (server cambiato dopo il download, terminazioni di riga cambiate), host digitato
+    su PROD. Scrittura: backup `.bak.<data>`, `.part` + rinomina atomica, permessi originali, byte
+    intatti; un server cambiato tra revisione e invio fa rifiutare la scrittura.
+  - **Segui** (`gui/tail_window.py`): `tail -F` in una sessione dedicata, buffer 20000 righe, filtro
+    live, evidenziazione ERROR/WARN/Exception, Pausa, auto-scroll che si spegne scorrendo.
+  - **Trasferimenti in blocco**: selezione multipla, download/upload ricorsivi con avanzamento,
+    Annulla, riepilogo errori, scelta sovrascrivi/salta/rinomina, drop da Esplora risorse (ctypes,
+    `gui/dropfiles.py`). Conferma esplicita; su PROD si digita l'host.
+  - *Note*: drag-out verso Esplora risorse non supportato (serve OLE), c'è "Scarica...". Le cartelle
+    collegate con link simbolici non si attraversano. Il callback del drop non deve chiamare Tk
+    (corrompe lo stato di tkinter e abortisce il processo): mette solo in coda.
+  - *Non provato a mano*: drop con file veri da Esplora risorse (testato con `WM_DROPFILES`
+    sintetico), layout a schermo, server reali (SFTP finto; `tail -F` manca su alcuni Unix, es. AIX).
+  - *Test*: `tests/test_remote_transfer.py` (178).
+
+- **2026-11-02** — **Riconnessione automatica e terminali in schede di Windows Terminal.**
+  *Riconnessione* (`session_monitor.py`, `reconnect_policy.py`, `ssh_launcher.py`): una sessione
+  visibile di un host non-jump caduta con exit 255, con la finestra ancora aperta, viene riaperta
+  da sola se `auto_reconnect` è acceso per il suo ambiente (TEST sì, PROD no di default).
+  Backoff 5/15/45/120 s, al massimo 4 tentativi, un solo ciclo per host; il contatore si azzera
+  dopo 10 minuti di sessione stabile o 15 di silenzio, così un host instabile non viene riaperto
+  all'infinito. Il jump host non si riapre mai da solo (serve il token 2FA): un'unica notifica per
+  ambiente dice di rilanciare Init. La nuova sessione è digitata nella stessa console (`Clear-Host;
+  & ssh …` al prompt), quindi finestra o scheda e scrollback restano. API manuale:
+  `SessionMonitor.reconnect(host)` / `SshLauncher.reconnect(host)`.
+  *Schede* (`terminal_tabs.py`): con `terminal_mode` = `tabs_env` (una finestra wt per TEST e una
+  per PROD) o `tabs_all` (una sola) i terminali si aprono con `wt -w <finestra> new-tab`; titolo
+  `[ENV] host`, schede PROD rosse. Il PID del PowerShell si ritrova da un marker univoco nella riga
+  di comando (`$env:SSHCM_TAG`). Se wt manca o non risponde si apre una finestra normale con una
+  notifica. Default invariato (`separate`).
+  *Verificato su questa macchina* (processo di prova, nessun host o password reali):
+  `AttachConsole`/`WriteConsoleInputW` funzionano su un PowerShell in una scheda wt (ConPTY);
+  la riconnessione nella stessa console funziona.
+  *Decisione*: il titolo contiene anche `[TEST]/[PROD]` e non solo il nome host, perché in una
+  finestra unica dice subito dove punta la scheda. Basta cambiare `terminal_tabs.py` per averne solo il nome.
+  *Note*: in wt il `;` separa i sottocomandi, nei comandi va scritto `\;`. Gli esperimenti possono
+  aver lasciato aperte finestre wt `sshcm-exp`, `sshcm-test`, `sshcm-prod`.
+  *Limiti*: `tunnel_lost` su una sessione viva resta solo una notifica; i balloon della tray non
+  hanno pulsanti, quindi niente "Riconnetti" nella notifica. Mai provato con un host SSH vero.
+
+- **2026-11-02** — **Gruppi di host: filtro nella ricerca e sottomenu "Gruppi" nel tray.**
+  *Perché*: TEST/PROD è un asse posizionale nel file ssh; serviva un raggruppamento libero (es.
+  "Settlement", "Finance") senza toccare sicurezza, colori e banner PROD.
+  *Come*: l'ambiente resta dedotto dal config; i gruppi sono preferenze (`host_groups`), un host
+  può stare in più gruppi o in nessuno. Popup di ricerca: combo "Gruppo" (visibile solo se esistono
+  gruppi), Ctrl+G, il testo digitato trova anche i nomi di gruppo (priorità sotto ai nomi host),
+  etichetta del gruppo nella lista. Tray: "Gruppi > gruppo > Apri tutti + host", con la bitmap del
+  loro ambiente. "Apri tutti" connette in sequenza gli host non attivi (un solo thread per gruppo,
+  così il login del jump host non si apre due volte) e chiede conferma se il gruppo contiene host
+  PROD. `MenuBitmaps.apply_plan` accetta sottomenu annidati.
+  *Note*: il gruppo scelto nel popup non è salvato (si azzera a ogni apertura); il pannello host di
+  "Cerca file" non mostra ancora il filtro gruppo. Test in `tests/test_groups.py` (54).
+
+- **2026-11-02** — **Export / import completo, pagine Gruppi, Sessioni e Backup nelle Impostazioni.**
+  *Perché*: spostare o ripristinare una postazione richiedeva di copiare a mano tre file
+  (preferenze, `~/.ssh/config`, `settings.xml`).
+  *Backup* (`config/backup.py`): un solo file JSON con `format_version`, sezioni opzionali
+  preferenze / config SSH / credenziali. Le credenziali sono incluse solo su richiesta e **cifrate
+  con una passphrase** (scrypt + AES-256-GCM): mai in chiaro nel file e non recuperabili senza.
+  L'import accetta anche il vecchio `~/.ssh_connection_prefs.json` e un config SSH grezzo; un
+  `format_version` più recente è rifiutato, i più vecchi passano da `_MIGRATIONS`.
+  *Scelta del formato*: JSON (stdlib, stesso formato delle preferenze, liste e dizionari annidati);
+  `.properties` è piatto, TOML non si scrive senza dipendenze, YAML è più fragile.
+  *Sicurezza dell'import*: `plan_import` valida tutto prima di scrivere; `write_plan` torna
+  indietro se un passo fallisce; il config sostituito viene copiato in `config.bak`. Nel dialog
+  l'import è **caricato nelle Impostazioni** e si applica con Salva; Annulla lo scarta.
+  *Gruppi*: pagina con gruppi liberi, nomi unici, host aggiunti da un selettore multiplo.
+  Rinominare o eliminare un host aggiorna preferiti, gruppi e recenti, applicato a Salva.
+  *Sessioni*: modalità terminale e riconnessione automatica per TEST e PROD (pagina separata da
+  Generale, che non ha più spazio). Chiavi nuove in `app_settings.py`: `host_groups`,
+  `terminal_mode`, `auto_reconnect`, con gli helper `groups_of`, `rename_host`, `forget_host`.
+  *Note*: l'export legge lo stato salvato, non le modifiche non ancora salvate. Test in
+  `tests/test_backup.py` (110). Le pagine nuove non sono state viste a schermo.
+  *Serve rigenerare l'exe* (`py build_release.py`) perché tutto questo sia attivo.
+
+- **2026-10-30** — **Fix falsi "Tunnel perso" a raffica (centinaia in pochi minuti).**
+  *Sintomo*: dopo Init TEST, notifiche continue "La porta locale N (host) non è più in
+  ascolto" su porte a rotazione (2222/2227/…, poi 2223/2228/…), mentre i tunnel
+  funzionavano. Nei mesi precedenti il log ne conteneva solo 3 (tutte "porta occupata").
+  *Causa*: `psutil.net_connections()` su questa macchina restituisce una tabella TCP
+  **incompleta**: dei listener reali ne mostra solo una manciata, e il sottoinsieme
+  cambia da una lettura all'altra (verificato: 20 socket aperti dal test, psutil ne
+  vede 3-4; sparivano e riapparivano anche 135/445/3389). `_check_tunnels` considerava
+  "perso" ogni porta assente dalla tabella.
+  *Fix* (`session_monitor.py`): `_listening_ssh_ports` diventa `_listening_ports`
+  (porte di ssh + porte di altri programmi) e una porta non elencata viene verificata
+  con un **bind di prova su 127.0.0.1** (`_port_in_use`, nessuna connessione, quindi
+  nessun traffico verso l'host remoto): se il bind fallisce la porta è in uso e il
+  tunnel è considerato attivo. La tabella resta autorevole quando elenca la porta
+  (di ssh → ok; di un altro programma → "occupata"). Stessa logica in
+  `missing_forward_ports`, che altrimenti avrebbe tentato `~C -L` su forward già vivi.
+  *Test*: `tests/test_settings_monitor.py` [6] aggiornato; casi nuovi per tabella
+  parziale, porta di altro programma e bind di prova reale (92/92 ok).
+  *Nota*: serve rigenerare l'exe (`py build_release.py`) perché il fix sia attivo.
+  Non è chiaro cosa abbia reso la tabella TCP incompleta proprio oggi (build Windows
+  10.0.26300 o un filtro di rete/EDR): il fix non dipende dalla causa.
+
 - **2026-09-21** — **Scorciatoia visibile nel menu tray**: la voce
   **"Cerca host..."** mostra ora `Ctrl+Shift+Space` allineato a destra, come
   fanno le voci native di Windows (Explorer, Blocco note).

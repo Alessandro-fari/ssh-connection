@@ -27,6 +27,10 @@ def check(name, condition, detail=""):
 
 
 def main():
+    import _gui as gui
+    if not gui.ENABLED:
+        print("  --  skipped: the token dialog test opens windows (py tests/test_token_dialog.py --gui)")
+        return
     AppSettings.path = Path(tempfile.mkdtemp(prefix="sshcm-token-")) / "prefs.json"
     from ssh_connection.gui.search_dialog import SearchPopup
     from ssh_connection.gui.token_dialog import TokenDialog

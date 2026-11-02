@@ -8,7 +8,12 @@ class SshConfigParser:
     
     @staticmethod
     def get_config_path() -> Path:
-        """Path of the SSH config file used by the application"""
+        """Path of the SSH config file used by the application: the one
+        generated from the JSON inventory when that is active (see
+        config.inventory), else the user's ~/.ssh/config as always."""
+        from ..config import inventory
+        if inventory.is_active():
+            return inventory.ssh_config_path()
         return Path.home() / ".ssh" / "config"
 
     @staticmethod
@@ -17,11 +22,21 @@ class SshConfigParser:
         Parse SSH config file and extract hosts organized by TEST/PROD sections
 
         Args:
-            config_path: Optional path override (defaults to ~/.ssh/config)
+            config_path: Optional path override (defaults to ~/.ssh/config, or to the
+                         active JSON inventory when there is one; an explicit path
+                         always parses that text)
 
         Returns:
             Dict mapping section names (TEST, PROD) to lists of hostnames
         """
+        if config_path is None:
+            from ..config import inventory
+            if inventory.is_active():
+                # The inventory is the source: no text to parse.
+                lists = inventory.host_lists()
+                return {section: SshConfigParser.sort_hosts(lists.get(section, []))
+                        for section in ("TEST", "PROD")}
+
         host_map = {"TEST": [], "PROD": []}
         current_section = None
 
