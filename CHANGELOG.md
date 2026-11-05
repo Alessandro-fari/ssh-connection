@@ -9,6 +9,11 @@ annotati nella voce stessa. Formato ispirato a [Keep a Changelog](https://keepac
 
 ## [Non rilasciato]
 
+- **2026-11-05** — **`dist/SSH-Connection-Manager.zip` aggiunto a `.gitignore`.**
+  *Perché*: è un artefatto di build che cambia a ogni release e sporca lo stato git.
+  *Nota*: il file è già tracciato, quindi l'ignore non ha effetto finché non lo si toglie
+  dall'indice (`git rm --cached dist/SSH-Connection-Manager.zip`).
+
 - **2026-11-05** — **Colore e schema del gruppo ora validi anche per gli host PROD.**
   *Perché*: un gruppo di soli host PROD (es. Backup) non colorava né la scheda né il terminale,
   perché PROD ignorava il look del gruppo. *Cosa*: `_console_preamble` usa lo schema del gruppo
