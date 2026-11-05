@@ -268,19 +268,17 @@ class SshLauncher:
         env = cls.environment_of(name)
         label = f"[{env}] {name}" if env else name
         ps = ["$Host.UI.RawUI.WindowTitle='{}'".format(label.replace("'", "''"))]
+        # The group's scheme, if any, wins over the PROD one; the title and the
+        # red banner stay, so a PROD console is still recognisable.
+        scheme = SshLauncher._style(name)["scheme"]
+        if env == "PROD" and not scheme:
+            scheme = AppSettings.get("prod_console_theme")
+        seq = console_themes.osc_sequences(scheme) if scheme else None
+        if seq:
+            ps.append(console_themes.powershell_apply(seq))
         if env == "PROD":
-            # PROD always keeps its own scheme and banner: a group's look never
-            # applies here, so a PROD console cannot be mistaken for a TEST one.
-            seq = console_themes.osc_sequences(AppSettings.get("prod_console_theme"))
-            if seq:
-                ps.append(console_themes.powershell_apply(seq))
             ps.append("Write-Host '  PRODUZIONE - {}  ' -BackgroundColor DarkRed "
                       "-ForegroundColor White".format(name.replace("'", "''")))
-        else:
-            scheme = SshLauncher._style(name)["scheme"]
-            seq = console_themes.osc_sequences(scheme) if scheme else None
-            if seq:
-                ps.append(console_themes.powershell_apply(seq))
         return "; ".join(ps) + "; "
 
     @staticmethod

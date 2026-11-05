@@ -347,13 +347,23 @@ def test_preamble_and_tabs():
         check("a host that is in no section gets the group look too (it is not PROD)",
               CAMPBELL in free and "WindowTitle='free'" in free)
         p1 = SshLauncher._console_preamble("p1")
-        check("PROD keeps its own scheme, never the group's",
+        check("PROD in a group with a scheme: the group's scheme wins over the PROD one",
+              CAMPBELL in p1 and UBUNTU not in p1, p1[:120])
+        AppSettings.update(group_styles={"A": {"color": "#e74856", "scheme": ""}})
+        p1 = SshLauncher._console_preamble("p1")
+        check("PROD in a group without a scheme keeps the PROD scheme",
               UBUNTU in p1 and CAMPBELL not in p1, p1[:120])
+        AppSettings.update(group_styles={"A": {"color": "#e74856", "scheme": "Campbell"},
+                                         "B": {"color": "", "scheme": "Vintage"}})
+        p1 = SshLauncher._console_preamble("p1")
         check("PROD keeps the banner", "PRODUZIONE - p1" in p1 and "WindowTitle='[PROD] p1'" in p1)
         AppSettings.update(prod_console_theme="Nessuno")
         p1 = SshLauncher._console_preamble("p1")
-        check("PROD with 'Nessuno': banner, and still nothing from the group",
-              "]11;" not in p1 and "PRODUZIONE" in p1)
+        AppSettings.update(group_styles={"A": {"color": "#e74856", "scheme": ""}})
+        check("PROD with 'Nessuno' and no group scheme: banner, no scheme",
+              "]11;" not in SshLauncher._console_preamble("p1")
+              and "PRODUZIONE" in SshLauncher._console_preamble("p1"))
+        AppSettings.update(group_styles={"A": {"color": "#e74856", "scheme": "Campbell"}})
         AppSettings.update(prod_console_theme="Ubuntu-ColorScheme")
         AppSettings.update(group_styles={"A": {"color": "#e74856", "scheme": "Nope"}})
         check("an unknown scheme leaves the console as it is",
@@ -378,8 +388,9 @@ def test_preamble_and_tabs():
     check("TEST tab takes the group colour (lower case, #RGB expanded)",
           colour(tt.build_wt_command("wt.exe", "w", "[TEST] h", "TEST", base, "#E74856")) == "#e74856"
           and colour(tt.build_wt_command("wt.exe", "w", "t", "TEST", base, "#f00")) == "#ff0000")
-    check("PROD tab is red whatever the group says",
-          colour(tt.build_wt_command("wt.exe", "w", "[PROD] h", "PROD", base, "#00ff00")) == red)
+    check("PROD tab takes the group colour, red when the group has none",
+          colour(tt.build_wt_command("wt.exe", "w", "[PROD] h", "PROD", base, "#00ff00")) == "#00ff00"
+          and colour(tt.build_wt_command("wt.exe", "w", "[PROD] h", "PROD", base)) == red)
     check("no colour, or an invalid one: no --tabColor",
           colour(tt.build_wt_command("wt.exe", "w", "t", "TEST", base)) is None
           and colour(tt.build_wt_command("wt.exe", "w", "t", "TEST", base, "red")) is None

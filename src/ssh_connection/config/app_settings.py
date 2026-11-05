@@ -28,8 +28,9 @@ Keys (all optional in the file; defaults below):
   search_group        last group chosen in the search popup / Cerca file ('' = all)
   group_styles        {group: {"color": "#rrggbb" | "", "scheme": name | ""}} — look of a
                       group: tab colour (Windows Terminal tabs) and console colour
-                      scheme. Applies to non-PROD hosts only: PROD keeps its own scheme
-                      (`prod_console_theme`), banner and red tab. A host in several
+                      scheme. On PROD hosts too: the group's look wins, PROD keeps title
+                      and banner, and falls back to `prod_console_theme` and the red
+                      tab where the group sets none. A host in several
                       groups takes, for each field, the first group (in `host_groups`
                       order) that sets it. An unknown scheme name just means no scheme.
   color_schemes       {name: scheme} — colour schemes imported by the user, in Windows
@@ -576,7 +577,8 @@ class AppSettings:
         """Look of `host` from its groups: for colour and for scheme, the first
         group (in display order) that sets it. A host opened from a group
         (`prefer`) takes that group's look first. Whether it applies is up to
-        the caller: PROD hosts ignore it (see SshLauncher._console_preamble)."""
+        the caller: PROD hosts fall back to their own red tab / scheme where the
+        group sets none (see SshLauncher._console_preamble)."""
         styles = cls.get("group_styles")
         color = scheme = ""
         groups = cls.groups()

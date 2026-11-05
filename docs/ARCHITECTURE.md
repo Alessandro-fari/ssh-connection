@@ -523,8 +523,9 @@ Preview, trovati dal registro `PackagedCom\Package`; i `settings.json`; i framme
 `check_scheme` / `parse_import` (import severo, con rinomina per i nomi in uso). `osc_sequences` e
 `powershell_apply` producono ciò che il launcher scrive nella console. `AppSettings.resolved_style(host)`
 risolve colore e schema dai gruppi (il primo gruppo che imposta ciascun campo);
-`SshLauncher._console_preamble` li applica solo agli host non-PROD, PROD mantiene schema, banner e scheda
-rossa. `terminal_tabs.build_wt_command(..., tab_color)` mette il colore del gruppo come `--tabColor`.
+`SshLauncher._console_preamble` e la scheda li applicano a tutti gli host, PROD compreso: il look del
+gruppo vince, PROD mantiene titolo e banner e ripiega su `prod_console_theme` e scheda rossa se il gruppo
+non imposta colore/schema. `terminal_tabs.build_wt_command(..., tab_color)` mette il colore del gruppo come `--tabColor`.
 `gui/scheme_widgets.py` ha `SchemePreview`, `SchemePicker` e `ColorPicker`; la pagina Gruppi delle
 Impostazioni li usa per lo stile del gruppo selezionato (copia di lavoro `_group_styles`, spostata da
 `_rename_group_to` e tolta da `_remove_group`), la pagina Aspetto per il tema PROD e per

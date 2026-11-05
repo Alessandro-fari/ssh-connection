@@ -100,14 +100,14 @@ def build_wt_command(wt_exe: str, window: str, title: str, env: Optional[str],
                      shell_args: List[str], tab_color: Optional[str] = None) -> List[str]:
     """argv of `wt -w window new-tab ... shell_args` (shell_args = the shell and
     its own arguments, e.g. ['powershell', '-NoExit', '-Command', cmd]).
-    `tab_color` (a valid #RGB / #RRGGBB, else ignored) colours the tab of a
-    non-PROD host; PROD tabs are always red, whatever the group says."""
+    `tab_color` (a valid #RGB / #RRGGBB, else ignored) colours the tab; a PROD
+    tab without a group colour is red."""
     argv = [wt_exe, "-w", window, "new-tab", "--title", escape_wt(title),
             "--suppressApplicationTitle"]
-    if env == "PROD":
-        argv += ["--tabColor", PROD_TAB_COLOR]
-    elif normalize_color(tab_color):
+    if normalize_color(tab_color):
         argv += ["--tabColor", normalize_color(tab_color, upper=False)]
+    elif env == "PROD":
+        argv += ["--tabColor", PROD_TAB_COLOR]
     return argv + [escape_wt(a) for a in shell_args]
 
 

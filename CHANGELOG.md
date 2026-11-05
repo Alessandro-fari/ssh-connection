@@ -9,6 +9,14 @@ annotati nella voce stessa. Formato ispirato a [Keep a Changelog](https://keepac
 
 ## [Non rilasciato]
 
+- **2026-11-05** — **Colore e schema del gruppo ora validi anche per gli host PROD.**
+  *Perché*: un gruppo di soli host PROD (es. Backup) non colorava né la scheda né il terminale,
+  perché PROD ignorava il look del gruppo. *Cosa*: `_console_preamble` usa lo schema del gruppo
+  anche su PROD (se non c'è, resta `prod_console_theme`); `build_wt_command` usa il colore del
+  gruppo e solo senza colore ricade sul rosso PROD. Titolo `[PROD]` e banner rosso restano sempre.
+  Aggiornati testi delle Impostazioni, docstring, `ARCHITECTURE.md` e test. *Nota*: un host PROD
+  in un gruppo colorato non ha più la scheda rossa: lo riconoscono titolo e banner.
+
 - **2026-11-02** — **Aperto da un gruppo, la scheda prende colore e schema di quel gruppo.**
   *Perché*: un host in più gruppi prendeva sempre lo stile del primo gruppo che lo imposta, anche
   se lo si apriva da un altro. *Cosa*: `AppSettings.resolved_style(host, prefer)` mette prima il

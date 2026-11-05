@@ -357,8 +357,8 @@ class SettingsDialog:
             return self._prod_picker
         w.setting_row(card, "Tema delle console PROD",
                       "Schema colori dei terminali PROD, tra quelli di Windows Terminal e gli "
-                      "importati. Su PROD vale sempre questo, anche se l'host sta in un gruppo "
-                      "con uno schema diverso. Tutte le console hanno il titolo [TEST]/[PROD] host.",
+                      "importati. Vale per i PROD che stanno in nessun gruppo o in gruppi senza "
+                      "schema: se il gruppo ne ha uno, vince quello. Tutte le console hanno il titolo [TEST]/[PROD] host.",
                       control=prod_picker)
 
         self._var_schemes_info = tk.StringVar()
@@ -525,7 +525,8 @@ class SettingsDialog:
         w.Button(right, "Rimuovi", self._remove_group_hosts).pack(side="left")
 
         # Look of the selected group: tab colour and console scheme. It applies to
-        # the TEST (non-PROD) hosts of the group; PROD keeps its own look.
+        # the hosts of the group; PROD keeps its title and banner, and its own
+        # tab colour / scheme where the group sets none.
         card = w.Card(body)
         card.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(px(10), 0))
         inner = theme.style(tk.Frame(card, padx=px(16), pady=px(12)), "window", "card")
@@ -545,9 +546,9 @@ class SettingsDialog:
             inner, "Nessuno (predefinito)", "", on_change=self._group_scheme_changed,
             anchor="w", width=24)
         self._group_scheme.grid(row=2, column=1, sticky="nw", padx=(px(16), 0))
-        w.label(inner, "Valgono per gli host TEST del gruppo (colore: scheda di Windows "
-                "Terminal). Su PROD restano sempre lo schema di produzione, il banner e la "
-                "scheda rossa.", "hint", "card", size=8, anchor="w", justify="left",
+        w.label(inner, "Valgono per gli host del gruppo (colore: scheda di Windows Terminal). "
+                "Su PROD restano il titolo [PROD] e il banner rosso; senza colore o schema di "
+                "gruppo, PROD usa la scheda rossa e il tema delle console PROD.", "hint", "card", size=8, anchor="w", justify="left",
                 wraplength=px(600)).grid(row=3, column=0, columnspan=2, sticky="w",
                                          pady=(px(8), 0))
         # Each column is at least as wide as its row of buttons (measured, so it
