@@ -9,6 +9,17 @@ annotati nella voce stessa. Formato ispirato a [Keep a Changelog](https://keepac
 
 ## [Non rilasciato]
 
+- **2026-12-22** — **Barra laterale delle Impostazioni: animazione fluida, senza scie.** La vecchia
+  spostava i widget veri: ognuno si ridisegna per conto suo e restavano pixel vecchi (testi,
+  pulsanti doppi; 700-870 ms per tornare pulita). Nuovo `gui/transition.py`: si anima un'immagine
+  della finestra, un fotogramma per refresh (misurati ~16 ms) per 0,25 s, con schede che si
+  allargano e pulsanti che restano a destra, come in un vero ridimensionamento. Segue
+  "Effetti di animazione" di Windows. Nuovo test `tests/test_transition.py`.
+  *Nota*: prima del movimento passano circa 0,2-0,3 s (serve impaginare e fotografare lo stato
+  finale); durante i 0,25 s la finestra non risponde.
+- **2026-12-22** — **"Preferiti" nel menu della tray è cliccabile.** Prima era un'intestazione
+  disattivata; ora apre Impostazioni direttamente sulla pagina Preferiti, per gestirli senza
+  cercarla. Compare, come prima, solo se c'è almeno un preferito.
 - **2026-12-22** — **Icone nel menu della tray.** Cerca, Cerca host (lente), Cerca file, Preferiti,
   Recenti, Gruppi e i gruppi senza colore (cartella), Apri tutti, Riconnetti, Impostazioni, Exit:
   stessi simboli Windows delle finestre (`widgets.GLYPHS`), in grigio. Stato degli host, Init e

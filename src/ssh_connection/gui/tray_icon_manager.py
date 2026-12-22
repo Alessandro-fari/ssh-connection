@@ -106,8 +106,9 @@ class TrayIconManager:
     Shape encodes the environment, fill/color encodes the live connection —
     so similarly named test/prod machines are hard to confuse.
 
-    Top of the menu: the user's favorites (directly clickable, same status
-    bitmaps) and a "Recenti" submenu with the last hosts connected to. Then a
+    Top of the menu: a "Preferiti" entry (opens their settings page), the
+    user's favorites (directly clickable, same status bitmaps) and a
+    "Recenti" submenu with the last hosts connected to. Then a
     "Gruppi" submenu (only when groups exist): one submenu per group with
     "Apri tutti" and the group's hosts, with the bitmap of their own
     environment (the group axis is independent of TEST/PROD).
@@ -199,7 +200,7 @@ class TrayIconManager:
         favorites = [h for h in AppSettings.favorites() if h in env_of]
         if favorites:
             plan.append((len(items_out), "icon:star", None))
-            items_out.append(pystray.MenuItem("Preferiti", None, enabled=False))
+            items_out.append(pystray.MenuItem("Preferiti", self.open_favorites_settings))
             for host in favorites:
                 plan.append((len(items_out), status_key(host), None))
                 items_out.append(pystray.MenuItem(host, make_connect_callback(host)))
@@ -407,8 +408,15 @@ class TrayIconManager:
         """Open the settings dialog (pre-warmed, instantaneous). Falls back
         to opening ~/.ssh/config in the default editor if the dialog cannot
         be created (the old behaviour of this entry)."""
+        self._open_settings_page(None)
+
+    def open_favorites_settings(self, icon=None, item=None) -> None:
+        """Tray entry "Preferiti": the settings, on the Preferiti page."""
+        self._open_settings_page("favorites")
+
+    def _open_settings_page(self, page) -> None:
         try:
-            self._ensure_settings_dialog().show()
+            self._ensure_settings_dialog().show(page)
         except Exception as e:
             logging.error(f"Settings dialog failed, opening SSH config: {e}", exc_info=True)
             try:

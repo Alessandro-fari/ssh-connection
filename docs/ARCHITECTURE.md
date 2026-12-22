@@ -517,8 +517,15 @@ cartella/file, interruttore) sono disegnate con PIL sovracampionato 4x e messe i
 tema e scala.
 
 ### `gui/theme.py` — tema e DPI delle finestre Tk
-- Nelle Impostazioni barra laterale e contenuto sono posizionati con `place`: `_toggle_nav` dà al
-  contenuto la larghezza finale e poi anima solo la posizione (`_slide_nav`).
+- Nelle Impostazioni barra laterale e contenuto sono posizionati con `place`; `_toggle_nav` passa
+  il cambio a `gui/transition.py` (`slide_panes`). I widget veri non si muovono (tanti figli
+  nativi, ognuno si ridisegna per conto suo): si fotografa la finestra, la si copre con una
+  finestra senza bordi, sotto si applica il layout finale, lo si fotografa e si disegnano i
+  fotogrammi intermedi, uno per refresh (`DwmFlush`, 0,25 s). Ogni riga di pixel è tagliata dove le
+  due foto smettono di coincidere (`seams`): il contenuto a sinistra resta a sinistra, quello a
+  destra a destra, le due colonne crescono ciascuna della sua parte; solo le righe senza taglio
+  sfumano. Senza animazione (finestra nascosta, "Effetti di animazione" di Windows spenti, errore)
+  il cambio è fatto in un colpo con il disegno sospeso.
 - **Forma**: gli angoli arrotondati stanno solo in `gui/rounded.py` (`RADIUS`, `apply`, `refresh`).
   `_paint` chiama `rounded.apply` per i ruoli in `ROUNDED`; chi cambia un colore fuori da
   `theme.style` (hover della `Sidebar`, fuoco di `SearchEntry`) chiama `rounded.refresh`.

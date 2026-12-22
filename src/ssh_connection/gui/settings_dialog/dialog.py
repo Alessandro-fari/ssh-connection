@@ -4,7 +4,6 @@
 import copy
 import logging
 import shutil
-import time
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence, Set, Tuple
 
@@ -14,7 +13,7 @@ from ...config.config_loader import ConfigLoader
 from ...config.inventory import InventoryDocument
 from ...ssh import console_themes
 from ...ssh.ssh_config_editor import ConfigError, ENVS
-from .. import text_editor, theme
+from .. import text_editor, theme, transition
 from ..hotkey_manager import parse_binding
 from ..search_dialog import _force_foreground
 from ..theme import px
@@ -54,7 +53,6 @@ class SettingsDialog(HotkeyMixin,
 
     MIN_SIZE = (920, 600)
     NAV_WIDTH = 230
-    NAV_SECONDS = 0.18          # collapse / expand animation
 
     def __init__(self, ui_host,
                  host_provider: Callable[[], Sequence[Tuple[str, List[str]]]],
@@ -117,13 +115,13 @@ class SettingsDialog(HotkeyMixin,
         top.bind("<Return>", self._on_return)
 
         # --- navigation pane ----------------------------------------------
-        # placed, not packed: collapsing slides the content without resizing it
+        # placed, not packed: the sidebar button moves the split between the two panes
         nav = theme.style(tk.Frame(top, pady=px(16)), "window", "nav")
         nav.place(x=0, y=0, width=px(self.NAV_WIDTH), relheight=1)
         nav.pack_propagate(False)
         self._nav = nav
         self._nav_compact = False
-        self._nav_job = None
+        self._nav_busy = False
         head = theme.style(tk.Frame(nav), "window", "nav")
         head.pack(fill="x", padx=(px(10), px(6)), pady=(px(4), px(14)))
         self._nav_toggle = w.IconButton(head, "menu", self._toggle_nav, "nav",
@@ -167,27 +165,25 @@ class SettingsDialog(HotkeyMixin,
         head.pack_propagate(False)
 
     def _toggle_nav(self) -> None:
-        """Sidebar with names <-> icons only (kept until the app is closed). The
-        pane slides: the page is laid out once at its final width and then only
-        moved, so no step of the animation has to redraw it."""
-        self._nav_compact = not self._nav_compact
-        if self._nav_job is not None:
-            self._top.after_cancel(self._nav_job)
-        end = px(self._sidebar.COMPACT_WIDTH if self._nav_compact else self.NAV_WIDTH)
-        start = int(self._nav.place_info()["width"])
-        self._right.place_configure(width=-end)
-        self._top.update_idletasks()        # that one layout, before the motion
-        self._slide_nav(start, end, time.perf_counter())
+        """Sidebar with names <-> icons only (kept until the app is closed),
+        animated by `transition` on a picture of the window."""
+        if self._nav_busy:                  # pressed again while it moves
+            return
+        wide, narrow = px(self.NAV_WIDTH), px(self._sidebar.COMPACT_WIDTH)
+        compact = not self._nav_compact
+        start, end = (wide, narrow) if compact else (narrow, wide)
 
-    def _slide_nav(self, start: int, end: int, began: float) -> None:
-        t = min(1.0, (time.perf_counter() - began) / self.NAV_SECONDS)
-        width = round(start + (end - start) * (1 - (1 - t) ** 3))      # ease out
-        self._nav.place_configure(width=width)
-        self._right.place_configure(x=width)
-        # no names while there is no room for them (no half letters by the icons)
-        self._show_nav_names(width > px(self._sidebar.COMPACT_WIDTH + 40))
-        self._nav_job = (self._top.after(10, self._slide_nav, start, end, began)
-                         if t < 1 else None)
+        def apply() -> None:
+            self._nav_compact = compact
+            self._show_nav_names(not compact)
+            self._nav.place_configure(width=end)
+            self._right.place_configure(x=end, width=-end)
+
+        self._nav_busy = True
+        try:
+            transition.slide_panes(self._top, apply, start, end, radius=px(8))
+        finally:
+            self._nav_busy = False
 
     def _show_nav_names(self, show: bool) -> None:
         if show == bool(self._nav_title.winfo_manager()):

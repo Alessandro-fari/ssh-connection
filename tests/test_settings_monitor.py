@@ -148,6 +148,7 @@ def test_menu_favorites():
     items = list(mgr._menu_items())
     labels = [getattr(i, "text", None) for i in items]
     check("Preferiti header at the top", labels[0] == "Preferiti", str(labels))
+    check("Preferiti header is clickable", items[0].enabled)
     check("favorite listed right below", labels[1] == "web-server-pe01", str(labels))
     check("host missing from config skipped", "gone-host" not in labels)
     rec = next(i for i in items if getattr(i, "text", None) == "Recenti")

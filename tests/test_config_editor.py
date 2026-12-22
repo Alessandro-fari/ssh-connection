@@ -411,7 +411,7 @@ def test_save_keeps_dialog_open():
             out[key] = (int(dlg._nav.place_info()["width"]), dlg._nav_title.winfo_manager())
         for key in ("compact", "expanded"):
             on_ui(dlg._toggle_nav)
-            time.sleep(dlg.NAV_SECONDS + 0.4)           # the slide ends
+            time.sleep(0.4)
             on_ui(lambda: nav_state(key))
         check("menu button: the sidebar shrinks to the icons and comes back",
               out["compact"][0] < out["expanded"][0] / 3 and out["compact"][1] == ""
