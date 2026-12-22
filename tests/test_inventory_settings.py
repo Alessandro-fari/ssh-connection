@@ -130,6 +130,7 @@ def test_status(dlg):
     finally:
         AppSettings.set_inventory_path("")
     check("Info and Apri point to the JSON when active", dlg._config_file() == Path(active))
+    generated = inventory._state["ssh"]          # the test's generated config, never ~/.ssh_connection
     inventory.deactivate()
     try:
         check("not active: it says the hosts still come from ~/.ssh/config",
@@ -137,7 +138,7 @@ def test_status(dlg):
               and "~/.ssh/config" in dlg._inventory_status(), dlg._inventory_status())
         check("not active: Apri opens ~/.ssh/config", dlg._config_file() == Path(dlg._ssh_config_path))
     finally:
-        inventory.activate(active)
+        inventory.activate(active, generated)
 
 
 def test_save_flow(dlg, on_ui, saved, json_path):
@@ -286,6 +287,7 @@ def test_host_form_restore(dlg, on_ui):
         form._var_env = Var("TEST")
         form._forwards = forwards or []
         form._forwards_loaded = []
+        form._rules, form._rules_loaded = {}, {}        # no shared blocks here
         form._new_group_error = lambda: ""
         form._apply_membership = lambda name: None
         form._var_error = Var()

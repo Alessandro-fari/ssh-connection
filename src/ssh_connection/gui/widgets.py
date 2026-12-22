@@ -17,16 +17,19 @@ Every widget is created and used on the Tk thread only.
 """
 
 import tkinter as tk
+from tkinter import font as tkfont
 from tkinter import ttk
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from PIL import Image, ImageDraw, ImageTk
 
-from . import theme
+from . import rounded, theme
+from .rounded import RADIUS
 from .theme import color, font, px
 
 # Segoe Fluent Icons / MDL2 glyphs, with a text fallback
 GLYPHS = {
+    "menu": ("\ue700", "≡"),
     "back": ("", "◀"), "up": ("", "▲"), "home": ("", "⌂"),
     "refresh": ("", "⟳"), "search": ("", ""), "settings": ("", "⚙"),
     "color": ("", "◐"), "host": ("", "▣"), "account": ("", "☺"),
@@ -62,7 +65,7 @@ def _rgba(hex_color: str, alpha: int = 255):
 
 def _photo(key: tuple, size: Tuple[int, int], draw: Callable[[ImageDraw.ImageDraw, int], None],
            master=None) -> ImageTk.PhotoImage:
-    key = key + (theme.is_dark(), size)
+    key = key + (theme.is_dark(), size, theme.epoch())
     if key not in _images:
         k = 4
         big = Image.new("RGBA", (size[0] * k, size[1] * k), (0, 0, 0, 0))
@@ -143,7 +146,7 @@ def Button(parent, text: str, command, kind: str = "button", surface: str = "bg"
     holder = None
     if kind == "button":
         # tk.Button draws no highlight border on Windows: a 1 px frame does.
-        holder = theme.style(tk.Frame(parent, padx=1, pady=1), "btn_border", surface)
+        holder = theme.style(tk.Frame(parent, padx=1, pady=1), "btn_edge", surface)
     b = tk.Button(holder or parent, text=text, command=command, cursor="hand2",
                   font=font(10, "semibold" if bold or kind == "primary" else "normal"),
                   padx=px(14), pady=px(4), **kw)
@@ -292,32 +295,83 @@ class Toggle(tk.Label):
                        text=(self._text_on if on else self._text_off) + "  ")
 
 
-class Segmented(tk.Frame):
-    """Row of mutually exclusive choices bound to a StringVar."""
+def _rounded_image(width: int, height: int, radius: int, fill: str, outline: str = "",
+                   master=None) -> ImageTk.PhotoImage:
+    """Antialiased rounded rectangle (Tk has none) in palette colours."""
+    def draw(d, k):
+        d.rounded_rectangle([0, 0, width * k - 1, height * k - 1], radius=radius * k,
+                            fill=_rgba(fill), outline=_rgba(outline) if outline else None,
+                            width=k if outline else 0)
+    return _photo(("round", radius, fill, outline), (width, height), draw, master)
+
+
+class Segmented(tk.Canvas):
+    """Mutually exclusive choices bound to a StringVar, drawn as a Windows 11
+    segmented control: rounded track, rounded accent pill on the choice."""
 
     def __init__(self, parent, values: Sequence[str], variable: tk.StringVar,
                  command: Optional[Callable[[], None]] = None, surface: str = "bg"):
-        super().__init__(parent)
-        theme.style(self, "field_frame", surface)
-        self._var, self._command, self._items = variable, command, {}
-        for v in values:
-            b = tk.Label(self, text=v, font=font(9, "semibold"), padx=px(10), pady=px(3),
-                         cursor="hand2")
-            b.pack(side="left")
-            b.bind("<Button-1>", lambda e, v=v: self._pick(v))
-            self._items[v] = b
+        super().__init__(parent, bd=0, highlightthickness=0, cursor="hand2")
+        theme.style(self, "window", surface)
+        self._var, self._command = variable, command
+        self._values = list(values)
+        measure = tkfont.Font(root=self, font=font(9, "semibold")).measure
+        self._widths = [measure(v) + px(26) for v in self._values]
+        self._hover_index = -1
+        self.configure(width=sum(self._widths) + 2 * px(3), height=px(30))
+        self.bind("<Configure>", lambda e: self._redraw())
+        self.bind("<Button-1>", lambda e: self._click(e.x))
+        self.bind("<Motion>", lambda e: self._set_hover(self._index_at(e.x)))
+        self.bind("<Leave>", lambda e: self._set_hover(-1))
         variable.trace_add("write", lambda *_: self._redraw())
+        theme.on_change(self._redraw)
         self._redraw()
+
+    def _index_at(self, x: int) -> int:
+        left = px(3)
+        for i, width in enumerate(self._widths):
+            if x < left + width:
+                return i
+            left += width
+        return len(self._widths) - 1
+
+    def _click(self, x: int) -> None:
+        self._pick(self._values[self._index_at(x)])
 
     def _pick(self, value: str) -> None:
         self._var.set(value)
         if self._command:
             self._command()
 
+    def _set_hover(self, index: int) -> None:
+        if index != self._hover_index:
+            self._hover_index = index
+            self._redraw()
+
     def _redraw(self) -> None:
-        cur = self._var.get()
-        for v, b in self._items.items():
-            theme.style(b, "seg_selected" if v == cur else "seg", "field")
+        try:
+            width = int(self.cget("width"))
+            height = self.winfo_height()
+            if height <= 1:
+                height = int(self.cget("height"))
+            self.delete("all")
+            self._images = [_rounded_image(width, height, px(RADIUS), color("field"),
+                                           color("border"), self)]
+            self.create_image(0, 0, image=self._images[0], anchor="nw")
+            left, pad = px(3), px(3)
+            for i, (value, seg) in enumerate(zip(self._values, self._widths)):
+                selected = value == self._var.get()
+                if selected or i == self._hover_index:
+                    pill = _rounded_image(seg, height - 2 * pad, px(RADIUS) - pad, color(
+                        "accent" if selected else "subtle_hover"), master=self)
+                    self._images.append(pill)
+                    self.create_image(left, pad, image=pill, anchor="nw")
+                self.create_text(left + seg // 2, height // 2, text=value,
+                                 font=font(9, "semibold"),
+                                 fill=color("accent_fg" if selected else "text"))
+                left += seg
+        except tk.TclError:
+            pass                                    # destroyed: the listener stays registered
 
 
 class SearchEntry(tk.Frame):
@@ -342,11 +396,13 @@ class SearchEntry(tk.Frame):
         self._var = variable
         variable.trace_add("write", lambda *_: self._sync())
         # the frame border follows the focus of the inner entry
-        self.entry.bind("<FocusIn>", lambda e: self.configure(
-            highlightbackground=color("focus")), add="+")
-        self.entry.bind("<FocusOut>", lambda e: self.configure(
-            highlightbackground=color("border")), add="+")
+        self.entry.bind("<FocusIn>", lambda e: self._set_focused(True), add="+")
+        self.entry.bind("<FocusOut>", lambda e: self._set_focused(False), add="+")
         self.after_idle(self._sync)
+
+    def _set_focused(self, focused: bool) -> None:
+        self.configure(highlightbackground=color("focus" if focused else "border"))
+        rounded.refresh(self)
 
     def _sync(self) -> None:
         if self._var.get():
@@ -406,13 +462,18 @@ class ScrollFrame(tk.Frame):
                 self._sb.pack_forget()
 
     def _on_wheel(self, event) -> None:
-        if not self._scrollable or not self.winfo_viewable():
+        if not self._scrollable:
             return
-        under = self.winfo_containing(event.x_root, event.y_root)
-        if under is None or not str(under).startswith(str(self)):
-            return                       # the pointer is over something else
-        steps = -1 if event.delta > 0 else 1
-        self.canvas.yview_scroll(steps * max(1, abs(int(event.delta)) // 120), "units")
+        try:
+            if not self.winfo_viewable():
+                return
+            under = self.winfo_containing(event.x_root, event.y_root)
+            if under is None or not str(under).startswith(str(self)):
+                return                   # the pointer is over something else
+            steps = -1 if event.delta > 0 else 1
+            self.canvas.yview_scroll(steps * max(1, abs(int(event.delta)) // 120), "units")
+        except tk.TclError:
+            pass                         # widget destroyed (e.g. a closed modal form)
 
 
 # ----------------------------------------------------------------------
@@ -429,15 +490,16 @@ class ListView(tk.Frame):
                  detail_width: int = 0, font_size: int = 10):
         super().__init__(parent)
         theme.style(self, "field_frame", surface)
+        inset = px(4)                       # the rows stay clear of the corners
         cols = ("detail",) if detail_width else ()
         self.tree = ttk.Treeview(self, show="tree", selectmode="browse", height=height,
                                  columns=cols)
         self.tree.column("#0", stretch=True, width=px(120))
         if detail_width:
             self.tree.column("detail", width=px(detail_width), anchor="e", stretch=False)
-        self.tree.pack(side="left", fill="both", expand=True, padx=1, pady=1)
+        self.tree.pack(side="left", fill="both", expand=True, padx=(inset, 1), pady=inset)
         sb = ttk.Scrollbar(self, orient="vertical", command=self.tree.yview)
-        sb.pack(side="right", fill="y", pady=1)
+        sb.pack(side="right", fill="y", pady=inset, padx=(0, inset))
         self.tree.configure(yscrollcommand=sb.set)
         self._n = 0
         self._font_size = font_size
@@ -521,7 +583,10 @@ class ListView(tk.Frame):
 # Sidebar
 
 class Sidebar(tk.Frame):
-    """Navigation pane: items (key, label, glyph); `on_select(key)`."""
+    """Navigation pane: items (key, label, glyph); `on_select(key)`.
+    `set_compact(True)` leaves only the icons (the labels become tooltips)."""
+
+    COMPACT_WIDTH = 60
 
     def __init__(self, parent, items: Sequence[Tuple[str, str, str]],
                  on_select: Callable[[str], None], width: int = 210):
@@ -529,6 +594,8 @@ class Sidebar(tk.Frame):
         theme.style(self, "window", "nav")
         self.pack_propagate(False)
         self._on_select = on_select
+        self._width = width
+        self._tips: List[Tuple[Tooltip, str]] = []
         self._items: Dict[str, List[tk.Widget]] = {}
         self._current = None
         for key, text, icon in items:
@@ -546,8 +613,19 @@ class Sidebar(tk.Frame):
                 w.bind("<Button-1>", lambda e, k=key: self.select(k))
                 w.bind("<Enter>", lambda e, k=key: self._hover(k, True))
                 w.bind("<Leave>", lambda e, k=key: self._hover(k, False))
+            self._tips.append((Tooltip(ic, ""), text))     # after the binds above
         theme.on_change(self._repaint)
         self._repaint()
+
+    def set_compact(self, compact: bool) -> None:
+        self.configure(width=px(self.COMPACT_WIDTH if compact else self._width))
+        for row, _ind, _ic, lb in self._items.values():
+            if compact:
+                lb.pack_forget()
+            else:
+                lb.pack(side="left", fill="x", expand=True)
+        for tip, text in self._tips:
+            tip.text = text if compact else ""
 
     def select(self, key: str) -> None:
         self._current = key
@@ -565,6 +643,7 @@ class Sidebar(tk.Frame):
         row, ind, ic, lb = self._items[key]
         for w in (row, ind, ic, lb):
             w.configure(bg=bg)
+        rounded.refresh(row)
 
     def _repaint(self) -> None:
         for key, (row, ind, ic, lb) in self._items.items():

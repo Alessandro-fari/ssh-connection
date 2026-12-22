@@ -406,6 +406,16 @@ def test_save_keeps_dialog_open():
               out["min_cols"][1] >= out["need"][1], str(out))
         check("Gruppi page: at the smallest window both columns fit side by side",
               sum(out["min_cols"]) <= out["content"], str(out))
+        def nav_state(key):
+            dlg._top.update_idletasks()
+            out[key] = (int(dlg._nav.place_info()["width"]), dlg._nav_title.winfo_manager())
+        for key in ("compact", "expanded"):
+            on_ui(dlg._toggle_nav)
+            time.sleep(dlg.NAV_SECONDS + 0.4)           # the slide ends
+            on_ui(lambda: nav_state(key))
+        check("menu button: the sidebar shrinks to the icons and comes back",
+              out["compact"][0] < out["expanded"][0] / 3 and out["compact"][1] == ""
+              and out["expanded"][1] == "pack", str((out["compact"], out["expanded"])))
         def general_page():
             from ssh_connection.gui import widgets as ww
             page = dlg._pages["general"]
@@ -578,19 +588,84 @@ def test_dialog_save_and_cancel():
             form = HostForm(dlg, dlg._doc.host("stlit1tf01"))
             form.open()
             out["listed"] = [form._fwd_tree.item(i, "text") for i in form._fwd_tree.get_children()]
-            ff = ForwardForm(form, None)
-            ff.open()
-            ff._vars["local_port"].set("2222")
-            ff._ok()
-            out["conflict"] = ff._var_error.get()
-            ff._vars["local_port"].set("3152")
-            ff._vars["description"].set("mbean di GWEPS")
-            ff._ok()
-            out["after_add"] = len(form._forwards)
-            form._fwd_tree.selection_set("1")
-            form._delete_forward()
-            form._ok()
+            win = dlg._top
+            win.update()
+            popups = lambda: [c for c in win.winfo_children() if c.winfo_class() == "Toplevel"]
+            out["form_fits"] = (form._foot.winfo_rooty() + form._foot.winfo_height()
+                                <= win.winfo_rooty() + win.winfo_height())
+            # a screen of the window, not a popup: page and "Salva" footer make room for it
+            out["screen"] = (len(popups()), len(dlg._views), dlg._footer.winfo_ismapped(),
+                             form._top.winfo_ismapped())
+            dlg._on_escape()                            # back to the page
+            win.update()
+            out["escaped"] = (len(dlg._views), dlg._footer.winfo_ismapped(), win.winfo_viewable())
+            form.open()
+            dlg._sidebar.select("groups")               # leaving by the sidebar drops the screen
+            win.update()
+            out["sidebar"] = (len(dlg._views), dlg._pages["groups"].winfo_ismapped())
+            dlg._sidebar.select("hosts")
+            form.open()
+            # the grey rows are the ports of the shared block: editable, after a warning
+            from tkinter import messagebox
+            real_ask = messagebox.askyesno
+            asked, answer = [], [False]
+            messagebox.askyesno = lambda title, msg, **kw: (asked.append(msg), answer[0])[1]
+            try:
+                form._fwd_tree.selection_set("r0")
+                form._edit_forward()                       # "no": nothing opens
+                out["inh_open"] = len(dlg._views) - 1
+                out["inh_asked"] = list(asked)
+                answer[0] = True
+                form._edit_forward()                       # "yes": the port form opens
+                out["inh_open_yes"] = len(dlg._views) - 1
+                dlg._on_escape()                        # back to the host screen
+                out["back_to_host"] = dlg._views == [form._top]
+                form._var_error.set("")
+                # Annulla on the host form: the shared block is left untouched
+                form2 = HostForm(dlg, dlg._doc.host("stlit1tf01"))
+                form2.open()
+                f2 = ForwardForm(form2, 0, rule="*it1tf*")
+                f2.open()
+                f2._vars["dest"].set("zzz")
+                f2._ok()
+                out["buffer_edit"] = form2._fwd_tree.set("r0", "dest")
+                form2._top.destroy()
+                out["cancel_rule"] = [f.dest for f in dlg._doc.rule_forwards("*it1tf*")]
+                # edit the shared port, add one to the shared block, delete it again
+                fe = ForwardForm(form, 0, rule="*it1tf*")
+                fe.open()
+                fe._vars["dest"].set("fdb99x")
+                fe._ok()
+                ff = ForwardForm(form, None)
+                ff.open()
+                out["scope"] = list(ff._scope_keys.items())
+                ff._var_scope.set("Tutti gli host *it1tf* (1 host)")
+                ff._vars["local_port"].set("1599")
+                ff._vars["dest"].set("db77x")
+                ff._vars["dest_port"].set("1524")
+                ff._ok()
+                out["rule_buffer"] = [f.local_port for f in form._rules["*it1tf*"]]
+                out["rule_doc_before_ok"] = [f.dest for f in dlg._doc.rule_forwards("*it1tf*")]
+                form._fwd_tree.selection_set("r1")
+                form._delete_forward()
+                out["rule_after_delete"] = [f.local_port for f in form._rules["*it1tf*"]]
+                # own ports
+                ff = ForwardForm(form, None)
+                ff.open()
+                ff._vars["local_port"].set("2222")
+                ff._ok()
+                out["conflict"] = ff._var_error.get()
+                ff._vars["local_port"].set("3152")
+                ff._vars["description"].set("mbean di GWEPS")
+                ff._ok()
+                out["after_add"] = len(form._forwards)
+                form._fwd_tree.selection_set("1")
+                form._delete_forward()
+                form._ok()
+            finally:
+                messagebox.askyesno = real_ask
             out["table"] = dlg._host_tree.set("stlit1tf01", "fwd")
+            out["rule_doc"] = [(f.local_port, f.dest) for f in dlg._doc.rule_forwards("*it1tf*")]
             dlg._save()
             out["error"] = dlg._var_error.get()
         on_ui(edit_ports)
@@ -610,7 +685,31 @@ def test_dialog_save_and_cancel():
               str(out["editor_values"]))
         check("Salva stores the chosen editor", saved.get("text_editor") == out["notepad"],
               str(saved.get("text_editor")))
-        check("host form lists the forwarded ports", out["listed"] == ["3050", "9868"], str(out["listed"]))
+        check("host form lists the forwarded ports (own, then inherited from a wildcard block)",
+              out["listed"] == ["3050", "9868", "1524"], str(out["listed"]))
+        check("host form: footer buttons stay inside the window (scrollable body)", out["form_fits"])
+        check("a shared port asks for confirmation (names the block and the host count); "
+              "answering no opens nothing, yes opens the port form",
+              len(out["inh_asked"]) == 1 and "*it1tf*" in out["inh_asked"][0]
+              and "1 host" in out["inh_asked"][0] and out["inh_open"] == 0
+              and out["inh_open_yes"] >= 1, str(out["inh_asked"]))
+        check("a shared port edited in the host form stays in the form until Applica",
+              out["buffer_edit"] == "zzz:1524" and out["cancel_rule"] == ["fdb02x"],
+              str((out["buffer_edit"], out["cancel_rule"])))
+        check("a new port can go to this host or to the shared block (with the host count)",
+              out["scope"] == [("Solo questo host", ""),
+                               ("Tutti gli host *it1tf* (1 host)", "*it1tf*")], str(out["scope"]))
+        check("port added to the shared block, then deleted from it",
+              out["rule_buffer"] == [1524, 1599] and out["rule_after_delete"] == [1524]
+              and out["rule_doc_before_ok"] == ["fdb02x"], str(out))
+        check("Applica writes the shared block (edit applied, deleted port gone)",
+              out["rule_doc"] == [(1524, "fdb99x")], str(out["rule_doc"]))
+        check("the host form is a screen of the settings window (no popup), with the footer "
+              "of its own", out["screen"] == (0, 1, 0, 1), str(out["screen"]))
+        check("Esc goes back to the page, the window stays", out["escaped"] == (0, 1, 1),
+              str(out["escaped"]))
+        check("the sidebar leaves the screen", out["sidebar"] == (0, 1), str(out["sidebar"]))
+        check("Esc on the port screen goes back to the host screen", out["back_to_host"])
         check("port form refuses a jump host tunnel port", "login_test" in out["conflict"],
               out["conflict"])
         check("port added in the form", out["after_add"] == 3)

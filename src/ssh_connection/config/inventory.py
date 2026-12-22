@@ -73,7 +73,7 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from ..ssh.ssh_config_editor import (
     ENVS, _DEST_RE, _FIRST_TUNNEL_PORT, _LOCAL_HOSTS, _NAME_RE,
-    ConfigError, HostEntry, PortForward, SshConfigDocument)
+    ConfigError, HostEntry, InheritedForward, PortForward, SshConfigDocument)
 
 FORMAT = "ssh-connection-manager"
 FORMAT_VERSION = 1
@@ -1041,6 +1041,11 @@ class InventoryDocument(Inventory):
             return []
         return [_portforward(f, n) for n, f in enumerate(t[1].get("forwards", []))]
 
+    def inherited_forwards(self, name: str) -> List[InheritedForward]:
+        """LocalForwards `name` gets from the `rules` that match it."""
+        return [InheritedForward(r["match"], r.get("description", ""), _portforward(f, None))
+                for r in self._rules_for(name) for f in r.get("forwards", [])]
+
     def check_forwards(self, name: str, env: str, forwards: List[PortForward],
                        current: Optional[str] = None) -> Tuple[List[PortForward], List[str]]:
         """See SshConfigDocument.check_forwards: (normalized forwards,
@@ -1132,6 +1137,106 @@ class InventoryDocument(Inventory):
             d["forwards"] = new
         else:
             d.pop("forwards", None)
+        self.dirty = True
+
+    # -- the rules (DB tunnels Init holds open) --------------------------
+
+    def _rule(self, match: str) -> Optional[Dict[str, Any]]:
+        return next((r for r in self.data.get("rules", []) if r["match"] == match.strip()), None)
+
+    def matching_rules(self, name: str) -> List[str]:
+        """Patterns of the rules that apply to `name`, even those without forwards."""
+        return [r["match"] for r in self._rules_for(name)]
+
+    def rule_forwards(self, match: str) -> List[PortForward]:
+        r = self._rule(match)
+        return [] if r is None else [_portforward(f, n) for n, f in enumerate(r.get("forwards", []))]
+
+    def check_rule_forwards(self, match: str, env: str, forwards: List[PortForward]
+                            ) -> Tuple[List[PortForward], List[str]]:
+        """Normalized forwards and warnings for the rule `match`; ConfigError for
+        what would not work (see SshConfigDocument.check_rule_forwards)."""
+        r = self._rule(match)
+        old = r.get("forwards", []) if r else []
+        old_desc = [f.get("description", "") for f in old]
+        out: List[PortForward] = []
+        seen = set()
+        for f in forwards:
+            local = SshConfigDocument._check_port(f.local_port, "Porta locale")
+            dest = (f.dest or "").strip() or "localhost"
+            SshConfigDocument._check_dest(dest)
+            dport = SshConfigDocument._check_port(
+                f.dest_port if f.dest_port not in (None, "") else local, "Porta remota")
+            desc = f.description or ""
+            if f.origin is None or f.origin >= len(old_desc) or desc != old_desc[f.origin]:
+                desc = _norm_desc(desc)
+            if local in seen:
+                raise ConfigError(f"La porta locale {local} è inoltrata due volte dalla regola "
+                                  f"\"{match}\".")
+            seen.add(local)
+            out.append(PortForward(local, dest, dport, desc, f.bind, f.origin))
+        jump_ports: Dict[int, str] = {}
+        for env2, d, is_jump in self._iter():
+            if not is_jump:
+                continue
+            for h in self._envs()[env2].get("hosts", []):
+                if "local_port" in h:
+                    jump_ports.setdefault(h["local_port"], f"del tunnel di {d['name']} verso "
+                                          f"{h.get('destination') or h['name']}:"
+                                          f"{h.get('destination_port', 22)}")
+            for f in d.get("forwards", []):
+                jump_ports.setdefault(f["local_port"], f"del tunnel di {d['name']} verso "
+                                      f"{f.get('destination', 'localhost')}:"
+                                      f"{f.get('destination_port', f['local_port'])}")
+        others: Dict[int, List[str]] = {}
+        for r2 in self.data.get("rules", []):
+            if r is not None and r2 is r:
+                continue
+            for f in r2.get("forwards", []):
+                others.setdefault(f["local_port"], []).append(r2["match"])
+        warnings = []
+        for f in out:
+            if f.origin is not None and f.origin < len(old) \
+                    and old[f.origin]["local_port"] == f.local_port:
+                continue
+            p = f.local_port
+            if p in jump_ports:
+                raise ConfigError(f"La porta locale {p} è già usata: è la porta {jump_ports[p]}, "
+                                  f"sempre aperta insieme al jump host.")
+            if p in others:
+                warnings.append(f"La porta locale {p} è inoltrata anche da "
+                                f"{', '.join(others[p])}: le due sessioni non potranno essere "
+                                f"aperte insieme.")
+        return out, warnings
+
+    def set_rule_forwards(self, match: str, env: str, forwards: List[PortForward],
+                          description: str = "") -> None:
+        """Make `forwards` the ports of the rule `match`; a rule that does not
+        exist yet is created (with `description`) at the end of `rules`."""
+        match = match.strip()
+        if not match:
+            raise ConfigError("Serve il pattern della regola (es. *it1te*).")
+        forwards, _ = self.check_rule_forwards(match, env, forwards)
+        r = self._rule(match)
+        if r is None:
+            if not forwards:
+                return
+            r = {"match": match}
+            if description:
+                r["description"] = _norm_desc(description)
+            self.data.setdefault("rules", []).append(r)
+            self.dirty = True
+        old = r.get("forwards", [])
+        new = []
+        for f in forwards:
+            base = old[f.origin] if f.origin is not None and f.origin < len(old) else None
+            new.append(_forward_dict(f, base))
+        if new == old:
+            return
+        if new:
+            r["forwards"] = new
+        else:
+            r.pop("forwards", None)
         self.dirty = True
 
 

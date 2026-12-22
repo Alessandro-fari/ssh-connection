@@ -9,6 +9,182 @@ annotati nella voce stessa. Formato ispirato a [Keep a Changelog](https://keepac
 
 ## [Non rilasciato]
 
+- **2026-12-22** — **Icone nel menu della tray.** Cerca, Cerca host (lente), Cerca file, Preferiti,
+  Recenti, Gruppi e i gruppi senza colore (cartella), Apri tutti, Riconnetti, Impostazioni, Exit:
+  stessi simboli Windows delle finestre (`widgets.GLYPHS`), in grigio. Stato degli host, Init e
+  colori dei gruppi restano come prima. Test aggiornati ma **non eseguiti** su richiesta.
+- **2026-12-22** — **Barra laterale animata e senza nome dell'app; popup di ricerca senza piè di
+  pagina.** Comprimere/espandere il menu ora scorre in 180 ms invece di saltare: le icone restano
+  ferme, il contenuto viene disposto una volta sola e poi soltanto spostato. Tolta la scritta
+  "SSH Connection Manager" sopra "Impostazioni", che faceva spostare le voci. Nel popup tolta la riga
+  delle scorciatoie (le scorciatoie restano); in basso compare solo "Nessun host trovato" quando
+  serve. Test aggiornati ma **non eseguiti** su richiesta.
+- **2026-12-22** — **Angoli arrotondati uniformi in tutta l'interfaccia, decisi in un punto solo.**
+  Nuovo `gui/rounded.py`: `RADIUS` (10) e il disegno degli angoli. `theme` lo applica ai ruoli in
+  `theme.ROUNDED` (card, campi, caselle di testo, pulsanti, voci della barra laterale, riquadri di
+  elenchi e tabelle): le pagine non fanno nulla. Ogni widget riceve quattro angoli antialiasati,
+  ritagliati fuori dall'arco (window region), così non coprono il contenuto. Per cambiare la
+  curvatura basta `RADIUS`.
+- **2026-12-22** — **Ricerca host: barra e selettore ridisegnati.**
+  Tolto il conteggio "N host" in basso (resta "Nessun host trovato"); il filtro dei gruppi è dentro
+  la barra di ricerca. Il selettore Tutti / TEST / PROD (`widgets.Segmented`, usato anche in Cerca
+  file, form host e import) ha traccia e pillola arrotondate. Barra di ricerca, selettore ed elenco
+  dei risultati hanno lo stesso raggio (vedi la voce sopra).
+
+- **2026-12-22** — **Menu del tray: stato di Init e colore dei gruppi.**
+  "Init TEST / PROD" hanno un'icona di stato e un suffisso: spunta verde "(attivo)" (jump host e
+  tutti i target), "!" ambra "(parziale)", anello ambra "(in corso...)", anello grigio se spento
+  (`InitOrchestrator.status`). L'icona di TEST / PROD diventa verde con connessioni attive. I
+  gruppi con un colore (Impostazioni → Gruppi) hanno un riquadro di quel colore nel menu. Il testo
+  non si colora (i menu nativi non lo permettono): così resta leggibile con qualunque colore.
+- **2026-12-22** — **Ricerca host in stile lanciatore (come Ueli).**
+  Senza barra del titolo, angoli arrotondati, campo di ricerca più grande, larga 700 px (i tasti
+  rapidi in basso ora si leggono tutti), non trascinabile. Si chiude con Esc o cliccando altrove.
+  Tolti i pulsanti Connetti / Annulla: Invio o doppio clic connettono.
+- **2026-12-22** — **Traslucenza secondo i materiali di Windows 11.**
+  Popup di ricerca (superficie transitoria, come l'Acrylic) opacità 97%; finestre stabili 98% e
+  barra del titolo Mica (22H2+), piene quando non attive. Tutto pieno se "Effetti di trasparenza" è
+  spento, con contrasto elevato o risparmio batteria (`theme.transparency_allowed`).
+  *Limite*: niente sfocatura vera dietro il contenuto. Provata (DWM system backdrop con il frame
+  esteso): con i widget Tk il testo del tema chiaro spariva e nello scuro i campi si confondevano.
+  *Test*: tutti i file con `--gui` passano tranne un controllo di `test_remote_transfer`
+  ("declining the review writes nothing"), che fallisce allo stesso modo sull'ultimo commit: il
+  controllo periodico del file modificato riscrive la barra di stato dopo "annullato". Da sistemare.
+- **2026-12-22** — **Impostazioni: menu laterale comprimibile.**
+  Pulsante ≡ accanto a "Impostazioni": la barra di sinistra si riduce alle sole icone (il nome della
+  voce compare passandoci sopra) e torna estesa con lo stesso pulsante. La scelta resta fino alla
+  chiusura dell'app, non è salvata. `widgets.Sidebar.set_compact`, `SettingsDialog._toggle_nav`.
+  *Test*: `test_config_editor --gui` 115.
+- **2026-12-22** — **Icona del tray gialla nelle esecuzioni di debug.**
+  *Perché*: distinguere a colpo d'occhio l'app avviata per prove da quella installata.
+  Con `run.py` o con l'exe DEBUG (`is_debug_run` in `tray_icon_manager.py`) l'icona a riposo è gialla
+  con scritta scura, invece che blu. Con connessioni aperte resta verde con il contatore. L'exe di
+  release non cambia.
+- **2026-12-22** — **Impostazioni senza popup: modifica/aggiunta si aprono come schermate interne.**
+  *Perché*: richiesta d'uso, come nelle Impostazioni di Windows. Sostituisce le finestre modali di
+  host, porta inoltrata, import backup, import schemi colori, nuovo/rinomina gruppo e scelta host.
+  Nuovo `settings_dialog/views.py` (`SubView`, `ViewsMixin`): testata "← Indietro", contenuto
+  scorrevole, pulsanti fissi in basso al posto di Salva / Annulla; Esc torna indietro, la barra
+  laterale scarta la schermata. Restano finestre a parte le conferme Sì/No, i file dialog di
+  Windows e "Apri con". Come prima, le modifiche agli host si scrivono con **Salva**.
+- **2026-12-22** — **Tunnel DB nel form dell'host; tolta la sezione "Tunnel DB aperti da Init".**
+  *Perché*: la sezione separata aveva un secondo "Modifica..." che confondeva, e schiacciava la
+  tabella degli host fino a nasconderne le righe. Le porte dei blocchi condivisi (in grigio nel form
+  host) ora si modificano ed eliminano da lì, con un avviso che dice per quanti host valgono; una
+  porta nuova può andare "solo a questo host" o al blocco condiviso. Si scrivono con Applica (poi
+  Salva); Annulla le scarta. Se l'host è tra quelli di Init il form lo indica.
+  *Test*: tutti i 16 file con `--gui` passano (`test_config_editor` 114). `test_groups` è fallito
+  in due giri e passato nei tre successivi (popup di ricerca, probabile dipendenza dal focus).
+  *Non provato*: build dell'exe.
+
+- **2026-12-22** — *(superata dalle voci sopra: il form non è più una finestra)*
+  **Form host (Impostazioni → Host → Modifica/Nuovo) ridimensionabile e scorrevole: i
+  pulsanti Applica/Annulla non finiscono più fuori schermo.**
+  *Sintomo*: con le sezioni "Preferiti e gruppi" e "Porte inoltrate" il form era più alto dello schermo e,
+  non essendo ridimensionabile, Applica/Annulla (in fondo) restavano irraggiungibili.
+  *Fix* (`gui/settings_dialog/host_form.py`): il contenuto sta in un `ScrollFrame` (scrollbar solo quando
+  serve, rotellina del mouse), mentre errore e pulsanti sono in un piede fisso sotto. La finestra parte
+  alla sua altezza naturale, limitata all'altezza dello schermo (barra del titolo e taskbar escluse), ed è
+  ora ridimensionabile (altezza minima 360 px circa). Il centraggio non la fa più uscire dal bordo basso.
+  *Anche*: `widgets.ScrollFrame._on_wheel` ignora l'errore Tcl se il widget è già distrutto (il form è un
+  modale che si chiude spesso e il binding della rotellina è globale).
+  *Test*: `test_config_editor --gui` (108, nuovo controllo: il piede resta dentro la finestra).
+  *Note*: la rotellina sopra la tabella "Porte inoltrate" scorre anche il form (la tabella ha già la sua
+  scrollbar). `ForwardForm` e `ImportForm` non toccati: sono corti e non hanno il problema.
+
+- **2026-12-01** — **Fix test: `test_inventory_settings` sovrascriveva il config ssh generato REALE.**
+  *Sintomo*: dopo un giro di test le sessioni dell'app davano `ssh: Could not resolve hostname sellade1pf02`.
+  `~/.ssh_connection/ssh_config` (rigenerato dal JSON e letto da ssh) era stato riscritto con gli host
+  dell'esempio dei test. JSON e `~/.ssh/config` erano intatti. *Causa*: in `test_status` il test
+  riattivava l'inventario con `inventory.activate(active)` senza il secondo argomento, quindi il file generato
+  tornava al default `default_ssh_config_path()`, cioè quello reale dell'utente. *Fix*: il test riattiva con il
+  percorso generato di prova (`inventory._state["ssh"]` salvato prima del `deactivate`). *Ripristino*: il file
+  reale è stato rigenerato dal JSON reale (8412 byte, 55 `Host`; `ssh -G sellade1pf02` → localhost:3326).
+  Verificato che `test_inventory_settings`, `test_config_editor`, `test_inventory`, `test_inventory_wiring`
+  e `test_backup` con `--gui` lasciano il file reale identico.
+  *Nota*: resta il rischio di fondo che `activate()` senza `ssh_config` scriva sempre sul percorso reale;
+  qualunque test futuro deve passarlo esplicitamente.
+- **2026-12-01** — **Le porte ereditate dai blocchi/regole wildcard (DB 1523, 31523…) ora si vedono nelle
+  Impostazioni → Host.**
+  *Sintomo*: per gli host settlement (e tutti gli altri) le porte dei tunnel DB definite una volta sola in
+  `Host *it1te*` / `Host *it1pe*` (1523, 31523, 31525, 31526…) non comparivano né nella colonna "Porte
+  inoltrate" della tabella né nel form dell'host, che mostravano solo i `LocalForward` del blocco *proprio*
+  dell'host: sembrava che quelle porte non esistessero. *Causa*: `forwards(name)` guarda solo il blocco
+  dell'host; le regole che valgono per il nome (`_blocks_applying_to` / `_rules_for`) erano usate solo per i
+  controlli di conflitto e da `forwards_of`.
+  - Nuovo `inherited_forwards(name)` (`SshConfigDocument` e `InventoryDocument`) → `InheritedForward`
+    (pattern di origine, descrizione del blocco/regola, `PortForward`). Sola lettura.
+  - *Tabella host*: la colonna "Porte inoltrate" resta con le sole porte proprie dell'host (le DB
+    ereditate ripetute su ogni host `*it1pe*` sarebbero solo rumore: hanno una sezione apposta, vedi sotto).
+    La ricerca trova l'host anche per numero di porta (`31523`).
+  - *Sezione "Tunnel DB aperti da Init"* (Impostazioni → Host, sotto la tabella host; **modificabile**:
+    Aggiungi porta… / Modifica… / Elimina, richiesta d'uso: chi ha solo il JSON non ha un config da
+    toccare a mano). Funziona sui due formati: con l'inventario JSON agisce su `rules[]`
+    (`set_rule_forwards`, una regola nuova si crea da sola se il pattern non esiste), con `~/.ssh/config`
+    sulle righe `LocalForward` del blocco `Host <pattern>` (che deve già esistere: i blocchi wildcard nuovi
+    non si creano da qui). Il form è lo stesso delle porte dell'host (`ForwardForm`, via l'adattatore
+    `RuleForwards`) con in più la scelta della **regola** quando si aggiunge. Controlli: porta doppia nella
+    stessa regola e porta di un tunnel del jump host → errore; porta già usata da un'altra regola → avviso
+    con conferma. Come ogni modifica agli host si applica nella copia di lavoro e si scrive con **Salva**
+    (prima `.bak`); le descrizioni dei blocchi e le righe non toccate restano identiche. Valgono dal
+    prossimo Init (i tunnel già aperti non cambiano).
+  - Descrizione della sezione:
+    Le porte DB non sono porte dell'host: le tiene aperte **Init TEST / Init PROD**, che aprono nascosti gli
+    host settlement (`INIT_ENVS[...]["targets"]`) e, passando dai blocchi wildcard `Host *it1te*` ecc.,
+    ottengono i tunnel verso i DB. Per ogni ambiente la tabella elenca porta locale, destinazione, host
+    Init che la apre, regola di origine e descrizione (quella della porta, se c'è, altrimenti quella della
+    regola). Sul config reale: TEST 1524, 1523; PROD 31524, 41524, 31523, 31525, 31526. Si aggiorna con la
+    tabella host.
+  - *Form host*: nella tabella "Porte inoltrate" le porte ereditate sono in grigio, con destinazione e
+    origine (`Host *it1pe* (DB - Prod - Enterprise)`). Modifica/Elimina su di esse mostrano un messaggio:
+    la porta vive nel blocco condiviso, non nell'host; non entrano mai in `set_forwards`.
+  - *Backup / JSON*: nessuna modifica necessaria. Le porte erano già salvate una sola volta in
+    `rules[]` del JSON (e nel testo del `ssh_config` del backup); non si duplicano sugli host per non avere
+    due fonti da tenere allineate. Ora però sono visibili dalla UI per ogni host che le eredita.
+  - *Limite noto*: le regole wildcard restano modificabili solo a mano (config o `rules` del JSON); non c'è
+    ancora una pagina dedicata nelle Impostazioni.
+  - Test: `test_config_editor --gui` (105: form e tabella con porta ereditata, modifica rifiutata),
+    `test_inventory` (176: `inherited_forwards` = porte delle regole che valgono per l'host).
+- **2026-11-05** — **Fix: due `SearchPopup` nello stesso processo non si contaminano più (test `--gui` di
+  `test_config_editor` di nuovo verde).**
+  *Sintomo*: `py tests/test_config_editor.py --gui` falliva nella sezione [5] con `KeyError: 'rows'`. *Cause*
+  (due, entrambe stato globale rimasto del popup precedente, visibili solo creando più popup in un processo,
+  come fanno i test; nell'app c'è un solo popup per tutta la vita del processo):
+  1. `SearchPopup.stop()` faceva solo `root.quit()`: il root restava come *root predefinito* di tkinter e il
+     `tk.StringVar()` (senza master) del popup successivo lo usava ("main thread is not in main loop").
+     *Fix*: `search_dialog._run` fa `root.destroy()` sul proprio thread quando il mainloop finisce.
+  2. La cache delle immagini `widgets._images` aveva per chiave tema e dimensione, non l'interprete Tk:
+     il secondo root riceveva `image "pyimage1" doesn't exist`. *Fix*: `theme.epoch()` (contatore dei root
+     visti da `theme.init`) entra nella chiave di `widgets._photo`.
+  *Verifica*: `test_config_editor --gui` 104 passati (il test [5] apre il vero `SettingsDialog` spezzato:
+  Salva, Annulla, `HostForm`, `ForwardForm`, preferiti e gruppi); tutti i 14 file di test con `--gui`
+  passano (backup 148, groups 67, inventory_settings 49, group_styles 116, settings_monitor 92,
+  token_dialog 9, theme_file_search 103, remote_transfer 235, terminal_tabs 29, reconnect 39,
+  inventory_wiring 82, inventory 175, features 44, diagnostics 13).
+  *Nota*: restano altri registri globali per-root in `theme` (`_widgets`, `_toplevels`, `_listeners`) non
+  ripuliti da `init`: non danno problemi nei test, ma un terzo popup nello stesso processo accumulerebbe voci.
+
+- **2026-11-05** — **`gui/settings_dialog.py` (2488 righe) spezzato nel pacchetto `gui/settings_dialog/`.**
+  *Perché*: era un solo file con 8 pagine, 3 form modali e tutta la logica di salvataggio (157 funzioni):
+  difficile da leggere e da modificare senza regressioni. *Come*: pattern standard "classe coordinatrice +
+  mixin per pagina + facade di pacchetto": `dialog.py` (stato, build, load, save), un `page_*.py` per
+  pagina (`GeneralPage`, `HostsPage`, `GroupsPage`, `BackupPage`...), `hotkey.py`, `dialogs.py` (modali
+  condivise), `host_form.py` / `forward_form.py` / `import_form.py`, `constants.py`. Il file più grande è
+  ora `dialog.py` (427 righe). `__init__.py` riesporta `SettingsDialog`, `HostForm`, `ForwardForm`,
+  `ImportForm`, `PAGES`, `binding_from_keys`, `LOG_FILE`: tray, test, build e hidden import non cambiano.
+  *Solo spostamento*: i metodi sono stati spostati con uno script basato su `ast`, senza riscriverli. Cambiano
+  solo gli import (un livello in più), `_TERMINAL_LABELS` → `TERMINAL_LABELS` e `_HOTKEY_HINT` → `HOTKEY_HINT`
+  (ora condivise tra moduli) e le annotazioni dei form (`from __future__ import annotations` + `TYPE_CHECKING`).
+  *Verifica*: confronto dell'AST di tutti i 148 membri (metodi, funzioni, costanti) prima/dopo = 0 differenze;
+  test_backup (116, e 148 con `--gui`), test_config_editor (78), test_group_styles (116, anche `--gui`),
+  test_groups (54), test_inventory_settings (49, anche `--gui`), test_settings_monitor (69),
+  test_inventory_wiring (82), test_inventory (175), test_features (41), test_basic: tutti come prima.
+  *Problema preesistente, ora risolto (voce sopra)*: `py tests/test_config_editor.py --gui` falliva con
+  `KeyError: 'rows'` nella sezione [5], **identico sul codice originale** (provato su un worktree di `HEAD`).
+  `test_basic.py` richiede `PYTHONIOENCODING=utf-8` (stampa `✗` su console cp1252).
+  *Non provato*: build dell'exe (`py build_release.py`): PyInstaller dovrebbe seguire gli import statici di
+  `__init__.py`, ma conviene controllare che le Impostazioni si aprano dall'exe.
+
 - **2026-11-05** — **`dist/SSH-Connection-Manager.zip` aggiunto a `.gitignore`.**
   *Perché*: è un artefatto di build che cambia a ogni release e sporca lo stato git.
   *Nota*: il file è già tracciato, quindi l'ignore non ha effetto finché non lo si toglie

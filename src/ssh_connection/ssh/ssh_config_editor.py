@@ -89,6 +89,15 @@ class PortForward:
 
 
 @dataclass
+class InheritedForward:
+    """A LocalForward an host gets from a wildcard block / rule that matches
+    it (e.g. `Host *it1pe*` -> 31523): shown read-only next to its own ones."""
+    source: str                       # the Host pattern(s) it comes from
+    source_description: str           # description of that block / rule
+    forward: PortForward
+
+
+@dataclass
 class _Block:
     names: List[str]
     section: Optional[str]
@@ -595,6 +604,19 @@ class SshConfigDocument:
             out.append(PortForward(f.local_port, f.dest, f.dest_port, desc, f.bind, origin=n))
         return out
 
+    def inherited_forwards(self, name: str) -> List[InheritedForward]:
+        """LocalForwards `name` gets from the wildcard blocks that match it
+        (not editable from the host: they live in the shared block)."""
+        out = []
+        for b in self._blocks_applying_to(name):
+            desc = self._description(b)
+            for f in self._forwards(b):
+                top = self._forward_comment(b, f.line)
+                fdesc = " · ".join(_comment_text(self.lines[i]) for i in range(top, f.line))
+                out.append(InheritedForward(" ".join(b.names), desc, PortForward(
+                    f.local_port, f.dest, f.dest_port, fdesc, f.bind)))
+        return out
+
     def check_forwards(self, name: str, env: str, forwards: List[PortForward],
                        current: Optional[str] = None) -> Tuple[List[PortForward], List[str]]:
         """Validate the forwards host `name` would have (`current`: the
@@ -673,7 +695,92 @@ class SshConfigDocument:
                               "dai singoli host.")
         self._check_editable(entry)
         forwards, _ = self.check_forwards(name, entry.env, forwards, current=name)
-        b = self._block_of(name)
+        self._apply_forwards(self._block_of(name), forwards)
+
+    # -- the wildcard blocks (DB tunnels Init holds open) ----------------
+
+    def _rule_block(self, match: str) -> Optional[_Block]:
+        for b in self._blocks():
+            if b.names and " ".join(b.names) == match.strip():
+                return b
+        return None
+
+    def matching_rules(self, name: str) -> List[str]:
+        """Patterns of the wildcard blocks (not `Host *`) that apply to `name`,
+        even those without LocalForwards yet."""
+        return [" ".join(b.names) for b in self._blocks_applying_to(name) if b.names != ["*"]]
+
+    def rule_forwards(self, match: str) -> List[PortForward]:
+        """LocalForwards of the block `Host <match>` (a wildcard block)."""
+        b = self._rule_block(match)
+        if b is None:
+            return []
+        out = []
+        for n, f in enumerate(self._forwards(b)):
+            top = self._forward_comment(b, f.line)
+            desc = " · ".join(_comment_text(self.lines[i]) for i in range(top, f.line))
+            out.append(PortForward(f.local_port, f.dest, f.dest_port, desc, f.bind, origin=n))
+        return out
+
+    def check_rule_forwards(self, match: str, env: str, forwards: List[PortForward]
+                            ) -> Tuple[List[PortForward], List[str]]:
+        """Like check_forwards, for the wildcard block `Host <match>`: normalized
+        forwards and warnings, ConfigError for what would not work."""
+        old = self.rule_forwards(match)
+        out: List[PortForward] = []
+        seen: Set[int] = set()
+        for f in forwards:
+            local = self._check_port(f.local_port, "Porta locale")
+            dest = (f.dest or "").strip() or "localhost"
+            self._check_dest(dest)
+            dport = self._check_port(f.dest_port if f.dest_port not in (None, "") else local,
+                                     "Porta remota")
+            desc = f.description or ""
+            if f.origin is None or f.origin >= len(old) or desc != old[f.origin].description:
+                desc = self._check_description(desc, env)
+            if local in seen:
+                raise ConfigError(f"La porta locale {local} è inoltrata due volte da \"Host {match}\".")
+            seen.add(local)
+            out.append(replace(f, local_port=local, dest=dest, dest_port=dport, description=desc))
+        jumps = {j for j in (self.jump_host(e) for e in ENVS) if j}
+        jump_ports: Dict[int, str] = {}
+        for j in sorted(jumps):
+            for f in self._forwards(self._block_of(j)):
+                jump_ports.setdefault(f.local_port, f"del tunnel di {j} verso {f.dest}:{f.dest_port}")
+        mine = self._rule_block(match)
+        others: Dict[int, List[str]] = {}
+        for b in self._blocks():
+            if (mine is not None and b.host == mine.host) or not b.names or b.names[0] in jumps:
+                continue
+            for f in self._forwards(b):
+                others.setdefault(f.local_port, []).append(" ".join(b.names))
+        warnings = []
+        for f in out:
+            if f.origin is not None and f.origin < len(old) \
+                    and old[f.origin].local_port == f.local_port:
+                continue
+            p = f.local_port
+            if p in jump_ports:
+                raise ConfigError(f"La porta locale {p} è già usata: è la porta {jump_ports[p]}, "
+                                  f"sempre aperta insieme al jump host.")
+            if p in others:
+                warnings.append(f"La porta locale {p} è inoltrata anche da "
+                                f"{', '.join(others[p])}: le due sessioni non potranno essere "
+                                f"aperte insieme.")
+        return out, warnings
+
+    def set_rule_forwards(self, match: str, env: str, forwards: List[PortForward],
+                          description: str = "") -> None:
+        """Make `forwards` the LocalForwards of the block `Host <match>`. The block
+        must exist: a new wildcard block is written by hand in the config."""
+        b = self._rule_block(match)
+        if b is None:
+            raise ConfigError(f"Nel config non c'è il blocco \"Host {match}\": aggiungilo a mano "
+                              f"(i blocchi wildcard non si creano da qui).")
+        forwards, _ = self.check_rule_forwards(match, env, forwards)
+        self._apply_forwards(b, forwards)
+
+    def _apply_forwards(self, b: _Block, forwards: List[PortForward]) -> None:
         old = self._forwards(b)
         before = list(self.lines)
         kept = {f.origin: f for f in forwards if f.origin is not None and f.origin < len(old)}

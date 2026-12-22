@@ -26,6 +26,8 @@ import ctypes
 import logging
 from typing import Callable, Dict, List, Optional
 
+from . import rounded
+
 FONT = "Segoe UI"
 FONT_SEMIBOLD = "Segoe UI Semibold"
 ICON_FONTS = ("Segoe Fluent Icons", "Segoe MDL2 Assets")   # Windows 11, Windows 10
@@ -73,6 +75,15 @@ def _button(p, kind):
                 bd=0, relief="flat", overrelief="flat")
 
 
+# Translucency, after the Windows 11 materials: transient light-dismiss surfaces
+# (the host launcher) let more through, as Acrylic does; long-lived windows are
+# nearly opaque (Mica is) and solid while inactive. Tk paints opaque widgets, so a
+# real backdrop behind them would wash the text out: the window opacity is used,
+# high enough to keep the contrast, plus the real Mica title bar.
+WINDOW_ALPHA = 0.98
+POPUP_ALPHA = 0.97
+
+
 # role -> options of the Tk (not ttk) widget, from the palette `p` and the
 # colour of the surface the widget sits on `s`
 ROLES: Dict[str, Callable[[Dict[str, str], str], dict]] = {
@@ -82,6 +93,7 @@ ROLES: Dict[str, Callable[[Dict[str, str], str], dict]] = {
                               highlightcolor=p["card_border"]),
     "divider": lambda p, s: dict(bg=p["divider"]),
     "btn_border": lambda p, s: dict(bg=p["btn_border"]),
+    "btn_edge": lambda p, s: dict(bg=p["btn_border"]),     # 1 px border of a button
     "label": lambda p, s: dict(bg=s, fg=p["text"]),
     "title": lambda p, s: dict(bg=s, fg=p["text"]),
     "hint": lambda p, s: dict(bg=s, fg=p["muted"]),
@@ -146,7 +158,11 @@ HOVER = {"button": "btn_hover", "primary": "accent_hover", "success": "accent_ho
          "danger": "danger_hover", "subtle": "subtle_hover", "nav_item": "subtle_hover",
          "seg": "subtle_hover"}
 
-_state = {"dark": False, "scale": 1.0, "root": None, "icon_font": None}
+# roles drawn with rounded corners (rounded.py; labels and ttk trees are not)
+ROUNDED = {"card", "field_frame", "entry", "spinbox", "combo", "btn_edge", "primary",
+           "success", "danger", "subtle", "nav_item", "nav_item_selected"}
+
+_state = {"dark": False, "scale": 1.0, "root": None, "icon_font": None, "epoch": 0}
 _widgets: Dict[str, tuple] = {}         # Tk path -> (widget, role, surface)
 _toplevels: List = []
 _listeners: List[Callable[[], None]] = []
@@ -182,6 +198,12 @@ def px(n: float) -> int:
 
 def scale() -> float:
     return _state["scale"]
+
+
+def epoch() -> int:
+    """Counts the Tk roots `init` has seen. Anything cached that belongs to a Tk
+    interpreter (images) must include it: a new root is a new interpreter."""
+    return _state["epoch"]
 
 
 # ----------------------------------------------------------------------
@@ -220,6 +242,7 @@ def init(root, dark: bool) -> None:
     """Once, on the Tk root just created: DPI scale, fonts, ttk styles."""
     from tkinter import font as tkfont
     _state["root"] = root
+    _state["epoch"] += 1
     # 96 when the process is not DPI aware (tests, smoke runs): scale 1.
     _state["scale"] = max(1.0, root.winfo_fpixels("1i") / 96.0)
     _state["dark"] = bool(dark)
@@ -271,12 +294,65 @@ def _hover(widget, inside: bool) -> None:
             pass
     else:
         _paint(widget, role, surface)
+    rounded.refresh(widget)
+
+
+def transparency_allowed() -> bool:
+    """False where Windows itself turns its materials solid: "Effetti di
+    trasparenza" off, high contrast, battery saver."""
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows"
+                            r"\CurrentVersion\Themes\Personalize") as key:
+            if not winreg.QueryValueEx(key, "EnableTransparency")[0]:
+                return False
+    except (ImportError, OSError):
+        pass                                        # value missing: Windows' default is on
+    try:
+        class HighContrast(ctypes.Structure):
+            _fields_ = [("size", ctypes.c_uint), ("flags", ctypes.c_uint),
+                        ("scheme", ctypes.c_void_p)]
+        hc = HighContrast(ctypes.sizeof(HighContrast))
+        if ctypes.windll.user32.SystemParametersInfoW(0x42, hc.size, ctypes.byref(hc), 0) \
+                and hc.flags & 1:                   # SPI_GETHIGHCONTRAST, HCF_HIGHCONTRASTON
+            return False
+        power = (ctypes.c_ubyte * 12)()             # SYSTEM_POWER_STATUS
+        if ctypes.windll.kernel32.GetSystemPowerStatus(power) and power[3] == 1:
+            return False                            # SystemStatusFlag: battery saver
+    except (AttributeError, OSError) as e:
+        logging.debug(f"Transparency check failed: {e}")
+    return True
+
+
+def window_alpha(alpha: float = WINDOW_ALPHA) -> float:
+    return alpha if transparency_allowed() else 1.0
+
+
+def translucent(win, alpha: float = WINDOW_ALPHA) -> None:
+    """Give a root / Toplevel its opacity: `alpha` while active, solid otherwise."""
+    win._glass_alpha = alpha
+    if not getattr(win, "_glass_bound", False):
+        win._glass_bound = True
+        win.bind("<Activate>", lambda e: _apply_alpha(win), add="+")
+        win.bind("<Deactivate>", lambda e: _apply_alpha(win, active=False), add="+")
+    _apply_alpha(win)
+
+
+def _apply_alpha(win, active: bool = True) -> None:
+    if getattr(win, "_placing", False):
+        return                                      # still hidden until placed
+    try:
+        alpha = getattr(win, "_glass_alpha", WINDOW_ALPHA)
+        win.attributes("-alpha", window_alpha(alpha) if active else 1.0)
+    except Exception as e:
+        logging.debug(f"Window opacity failed: {e}")
 
 
 def hide_until_placed(win) -> None:
     """Call right after `tk.Toplevel(...)` for a window that is positioned by
     hand: it stays fully transparent, so it never shows up at the default
     position and then jumps. `reveal(win)` ends it once the geometry is set."""
+    win._placing = True
     try:
         win.attributes("-alpha", 0.0)
     except Exception:
@@ -285,9 +361,10 @@ def hide_until_placed(win) -> None:
 
 def reveal(win) -> None:
     """Make a window made with `hide_until_placed` visible (after its geometry)."""
+    win._placing = False
     try:
         win.update_idletasks()
-        win.attributes("-alpha", 1.0)
+        _apply_alpha(win)
     except Exception:
         pass
 
@@ -297,6 +374,7 @@ def toplevel(win) -> None:
     _toplevels.append(win)
     style(win, "window", "bg")
     _title_bar(win)
+    translucent(win)
 
 
 def on_change(callback: Callable[[], None]) -> None:
@@ -339,6 +417,18 @@ def _paint(widget, role: str, surface: str) -> None:
         widget.configure(**{k: v for k, v in opts.items() if k in keys})
     if role == "combo":
         _style_popdown(widget)
+    if role in ROUNDED:
+        _round(widget, role)
+
+
+def _round(widget, role: str) -> None:
+    kind = widget.winfo_class()
+    if role == "combo":
+        if str(widget.cget("style")) != "Bare.TCombobox":   # inside another field
+            rounded.apply(widget, px(rounded.RADIUS), lambda w: (
+                str(w.master.cget("bg")), color("border"), color("field")))
+    elif kind in ("Frame", "Entry", "Button", "Spinbox", "Text"):
+        rounded.apply(widget, px(rounded.RADIUS))
 
 
 def _style_popdown(combo) -> None:
@@ -377,6 +467,10 @@ def _apply_global(root) -> None:
           selectforeground=[("readonly", p["text"])],
           bordercolor=[("focus", p["focus"]), ("active", p["faint"])],
           arrowcolor=[("active", p["text"])])
+    # a combobox that sits inside a field (the group filter of the search bar)
+    bare = dict(bordercolor=p["field"], lightcolor=p["field"], darkcolor=p["field"])
+    s.configure("Bare.TCombobox", padding=(px(4), px(2)), arrowsize=px(11), **bare)
+    s.map("Bare.TCombobox", **{k: [("focus", v), ("active", v)] for k, v in bare.items()})
     # Slim scrollbars without arrows, like Windows 11.
     for orient in ("Vertical", "Horizontal"):
         s.layout(f"{orient}.TScrollbar", [(f"{orient}.Scrollbar.trough", {
@@ -413,5 +507,9 @@ def _title_bar(win) -> None:
             if ctypes.windll.dwmapi.DwmSetWindowAttribute(
                     hwnd, attr, ctypes.byref(value), ctypes.sizeof(value)) == 0:
                 break
+        mica = ctypes.c_int(2 if transparency_allowed() else 1)
+        # DWMWA_SYSTEMBACKDROP_TYPE: Mica title bar (Windows 11 22H2+, else ignored)
+        ctypes.windll.dwmapi.DwmSetWindowAttribute(
+            hwnd, 38, ctypes.byref(mica), ctypes.sizeof(mica))
     except Exception as e:
         logging.debug(f"Title bar theming failed: {e}")

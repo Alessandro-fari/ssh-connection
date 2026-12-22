@@ -705,6 +705,7 @@ def test_folder_and_delete_logic():
 
 def test_dialog_placement_no_flash():
     print("\n[7d] Dialogs are placed before they show (no jump from the left)")
+    from ssh_connection.gui import theme
     from ssh_connection.gui import transfer_dialog as td
     env = get_env()
     out = {}
@@ -720,8 +721,8 @@ def test_dialog_placement_no_flash():
     env.on_ui(run)
     check("a new dialog window is fully transparent until it is placed", out.get("before") == 0.0,
           str(out))
-    check("_place gives it its position and then makes it opaque",
-          out.get("after") == 1.0 and "+" in out.get("geometry", ""), str(out))
+    check("_place gives it its position and then shows it",
+          out.get("after") == theme.window_alpha() and "+" in out.get("geometry", ""), str(out))
 
 
 def test_folder_and_delete_window_hidden():

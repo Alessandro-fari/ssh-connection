@@ -237,10 +237,6 @@ class SearchPopup:
     restarting.
     """
 
-    HINTS = "Invio connette  ·  Ctrl+D preferito  ·  Ctrl+F cerca file  ·  Esc chiude"
-    HINTS_GROUPS = ("Invio connette  ·  Ctrl+D preferito  ·  Ctrl+F file  ·  "
-                    "Ctrl+G gruppo  ·  Esc chiude")
-
     def __init__(self,
                  host_provider: Callable[[], Sequence[Tuple[str, List[str]]]],
                  on_select: Callable[[str], None],
@@ -263,6 +259,7 @@ class SearchPopup:
         self._active: set = set()
         self._groups: dict = {}       # {group: [host]}, read at every show()
         self._group_touched = False
+        self._had_focus = False
 
     # ------------------------------------------------------------------
     # Public API (callable from any thread)
@@ -324,6 +321,10 @@ class SearchPopup:
             self._root = root
             root.title("SSH Connection Manager - Cerca host")
             theme.init(root, dark=AppSettings.get("dark_theme"))
+            theme.translucent(root, theme.POPUP_ALPHA)
+            # a launcher (as Ueli): no title bar, fixed in place, Esc or a click
+            # elsewhere dismisses it
+            root.overrideredirect(True)
             root.resizable(False, False)
             root.attributes("-topmost", True)
             root.withdraw()                      # stay hidden until show()
@@ -331,14 +332,16 @@ class SearchPopup:
             # so the next open stays instantaneous.
             root.protocol("WM_DELETE_WINDOW", self._hide)
 
-            body = theme.style(tk.Frame(root, padx=px(18), pady=px(16)), "window")
+            edge = theme.style(tk.Frame(root, padx=1, pady=1), "btn_border")
+            edge.pack(fill="both", expand=True)
+            body = theme.style(tk.Frame(edge, padx=px(16), pady=px(14)), "window")
             body.pack(fill="both", expand=True)
 
             # --- search field + environment ------------------------------
             row = theme.style(tk.Frame(body), "window")
             row.pack(fill="x")
             self._var_filter = tk.StringVar()
-            search = w.SearchEntry(row, self._var_filter, "Cerca un host...", size=12)
+            search = w.SearchEntry(row, self._var_filter, "Cerca un host...", size=16)
             search.pack(side="left", fill="x", expand=True)
             entry = search.entry
             self._entry = entry
@@ -347,14 +350,16 @@ class SearchPopup:
                                           command=self._on_env_changed)
             self._segmented.pack(side="left", padx=(px(10), 0), fill="y")
 
-            # --- group filter (only shown when groups exist) -------------
-            self._group_row = theme.style(tk.Frame(body), "window")
-            w.label(self._group_row, "Gruppo", "hint", size=9).pack(side="left")
+            # --- group filter, inside the search bar (only with groups) ---
+            self._group_row = theme.style(tk.Frame(search), "field_icon", "field")
+            theme.style(tk.Frame(self._group_row, width=1), "divider").pack(
+                side="left", fill="y", pady=px(4), padx=(0, px(6)))
             self._var_group = tk.StringVar(value=ALL_GROUPS)
             self._group_combo = theme.style(
-                ttk.Combobox(self._group_row, textvariable=self._var_group,
-                             state="readonly", font=theme.font(10)), "combo")
-            self._group_combo.pack(side="left", fill="x", expand=True, padx=(px(8), 0))
+                ttk.Combobox(self._group_row, textvariable=self._var_group, width=15,
+                             state="readonly", style="Bare.TCombobox",
+                             font=theme.font(10)), "combo")
+            self._group_combo.pack(side="left")
             self._group_combo.bind("<<ComboboxSelected>>", lambda e: self._on_group_changed())
 
             # --- results -------------------------------------------------
@@ -362,18 +367,10 @@ class SearchPopup:
             listbox.pack(fill="both", expand=True, pady=(px(12), 0))
             self._list = listbox
 
-            # --- footer: count + keys, buttons ------------------------------
-            foot = theme.style(tk.Frame(body), "window")
-            foot.pack(fill="x", pady=(px(12), 0))
+            # --- note shown only when nothing matches ----------------------
             self._var_status = tk.StringVar(value="")
-            info = theme.style(tk.Frame(foot), "window")
-            info.pack(side="left", fill="x", expand=True)
-            w.label(info, role="label", size=9, weight="semibold", anchor="w",
-                    textvariable=self._var_status).pack(anchor="w")
-            self._hints = w.label(info, self.HINTS, "hint", size=8, anchor="w")
-            self._hints.pack(anchor="w")
-            w.Button(foot, "Connetti", self._confirm, "primary").pack(side="right")
-            w.Button(foot, "Annulla", self._hide).pack(side="right", padx=(0, px(8)))
+            self._status_label = w.label(body, role="label", size=9, weight="semibold",
+                                         anchor="w", textvariable=self._var_status)
 
             # --- bindings ----------------------------------------------
             # Typing filters live; arrows/Enter/Esc work from the entry so the
@@ -394,6 +391,8 @@ class SearchPopup:
                 wd.bind("<Control-G>", lambda e: self._cycle_group())
             listbox.bind("<Double-Button-1>", lambda e: self._confirm())
             listbox.bind("<<ListboxSelect>>", self._on_click_select)
+            root.bind("<FocusIn>", lambda e: setattr(self, "_had_focus", True), add="+")
+            root.bind("<FocusOut>", lambda e: root.after(120, self._dismiss_if_left), add="+")
             # Row images (status, file icons) depend on the theme.
             theme.on_change(lambda: self._refresh(keep_host=self._current_host()))
 
@@ -401,6 +400,13 @@ class SearchPopup:
             self._ready.set()
             root.after(50, self._poll)
             root.mainloop()
+            # quit() only leaves the loop. Destroy the root on its own thread so tkinter
+            # forgets it as the default root: a stopped popup would otherwise be picked
+            # by `tk.StringVar()` (no master) of the next popup, whose Tk lives elsewhere.
+            try:
+                root.destroy()
+            except Exception as e:
+                logging.debug(f"Search popup root destroy failed: {e}")
         except Exception as e:
             logging.error(f"Search popup thread failed: {e}", exc_info=True)
             self._ready.set()
@@ -454,11 +460,13 @@ class SearchPopup:
         self._refresh()
 
         root = self._root
+        self._had_focus = False
         self._center()
         root.deiconify()
         root.lift()
         root.attributes("-topmost", True)
         root.update_idletasks()
+        self._round_corners()
         _force_foreground(self._hwnd())
         self._entry.focus_force()
         self._entry.selection_range(0, "end")
@@ -470,6 +478,28 @@ class SearchPopup:
             logging.debug(f"Hide failed: {e}")
         return "break"
 
+    def _dismiss_if_left(self) -> None:
+        """Hide when the focus went to another window (light dismiss). Only after
+        the popup really had it: a refused foreground must not hide it at once."""
+        root = self._root
+        if not self._had_focus or root.state() != "normal":
+            return
+        try:
+            focus = root.focus_get()
+        except KeyError:
+            return                      # the combobox drop-down list: still ours
+        if focus is None or focus.winfo_toplevel() is not root:
+            self._hide()
+
+    def _round_corners(self) -> None:
+        """Rounded corners like Windows 11 flyouts (ignored on Windows 10)."""
+        try:
+            value = ctypes.c_int(2)     # DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(
+                self._hwnd(), 33, ctypes.byref(value), ctypes.sizeof(value))
+        except Exception as e:
+            logging.debug(f"Rounded corners failed: {e}")
+
     def _hwnd(self) -> int:
         """Top-level window handle (winfo_id returns the Tk child window)."""
         try:
@@ -479,7 +509,7 @@ class SearchPopup:
 
     def _center(self) -> None:
         root = self._root
-        w, h = px(540), px(560)
+        w, h = px(700), px(560)
         sw = root.winfo_screenwidth()
         sh = root.winfo_screenheight()
         x = (sw - w) // 2
@@ -497,8 +527,12 @@ class SearchPopup:
         fill_host_listbox(self._list, rows, self._favs, self._active)
 
         n_hosts = len({r["host"] for r in rows if r["type"] == "host"})
-        self._var_status.set("1 host" if n_hosts == 1 else f"{n_hosts} host"
-                             if n_hosts else "Nessun host trovato")
+        self._var_status.set("" if n_hosts else "Nessun host trovato")
+        if n_hosts:
+            self._status_label.pack_forget()
+        else:
+            self._status_label.pack(side="bottom", fill="x", pady=(px(8), 0),
+                                    before=self._list)
         target = -1
         if keep_host:
             target = next((i for i, r in enumerate(rows)
@@ -580,11 +614,11 @@ class SearchPopup:
         self._group_touched = False
         if names:
             if not self._group_row.winfo_manager():
-                self._group_row.pack(fill="x", pady=(px(10), 0), before=self._list)
-            self._hints.configure(text=self.HINTS_GROUPS)
+                # before the entry: it gets its width first, the entry takes the rest
+                self._group_row.pack(side="right", fill="y", padx=(0, px(6)), pady=px(3),
+                                     before=self._entry)
         else:
             self._group_row.pack_forget()
-            self._hints.configure(text=self.HINTS)
 
     def _on_group_changed(self) -> None:
         self._group_touched = True

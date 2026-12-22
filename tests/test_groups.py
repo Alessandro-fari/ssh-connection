@@ -162,7 +162,10 @@ def test_reconnect_menu():
               str(texts))
         check("it lists the host, not the jump host",
               [mi.text for mi in items[ri].submenu.items] == ["app-server-tf01"])
-        plan_idx = [idx for idx, _, _ in mgr._bitmap_plan]
+        plan_idx = [idx for idx, key, _ in mgr._bitmap_plan
+                    # Init and the last entries come after it
+                    if not str(key).startswith("init_")
+                    and key not in ("icon:settings", "icon:power")]
         check("bitmap plan indices stay before the new entry", max(plan_idx) < ri, str(plan_idx))
         check("the dropped hosts are part of the refresh state",
               frozenset({"app-server-tf01"}) in mgr._current_state())
@@ -219,10 +222,11 @@ def test_menu():
 
     plan = {idx: (key, children) for idx, key, children in mgr._bitmap_plan}
     key, children = plan[gi]
-    check("nested plan: one (key, children) per group", key is None and len(children) == 2,
+    check("nested plan: one (key, children) per group",
+          key == "icon:folder" and len(children) == 2,
           str(children))
     check("hosts get the bitmap of their own environment",
-          children[0][1] == [None, None, "test_idle", "prod_idle"], str(children[0]))
+          children[0][1] == ["icon:open", None, "test_idle", "prod_idle"], str(children[0]))
     # Indices of the later entries still match their position
     test_idx = labels.index("TEST")
     check("TEST plan index still points at the TEST item",
@@ -237,7 +241,7 @@ def test_menu():
         plan = {idx: (key, children) for idx, key, children in mgr._bitmap_plan}
         check("active host: green bitmap and count in the title",
               titles[0] == "Settlement (1 attive)"
-              and plan[gi][1][0][1] == [None, None, "test_idle", "prod_active"],
+              and plan[gi][1][0][1] == ["icon:open", None, "test_idle", "prod_active"],
               f"{titles} {plan[gi]}")
     finally:
         tracker._connections.clear()
@@ -388,7 +392,7 @@ def test_popup():
             hosts=hosts_of(popup._rows), group=popup._var_group.get(),
             manager=popup._group_row.winfo_manager(),
             values=list(popup._group_combo.cget("values")),
-            hints=popup._hints.cget("text"), status=popup._var_status.get())
+            status=popup._var_status.get())
 
     try:
         # "Apri tutti" above filled the recents: start from clean sections.
@@ -397,8 +401,8 @@ def test_popup():
         popup.show("Tutti")
         time.sleep(0.4)
         on_ui(snap)
-        check("no groups: combo hidden, plain hints",
-              out["manager"] == "" and out["hints"] == sd.SearchPopup.HINTS, str(out))
+        check("no groups: combo hidden, no note under the list",
+              out["manager"] == "" and out["status"] == "", str(out))
 
         AppSettings.set_groups(GROUPS)
         popup.show("Tutti")
@@ -407,7 +411,6 @@ def test_popup():
         check("groups: combo shown with 'Tutti i gruppi' first",
               out["manager"] == "pack" and out["values"] == [ALL_GROUPS, "Settlement", "Web"],
               str(out))
-        check("hints mention Ctrl+G", "Ctrl+G" in out["hints"])
         check("all hosts listed at first", len(out["hosts"]) == 6, str(out["hosts"]))
 
         on_ui(lambda: (popup._var_group.set("Web"), popup._on_group_changed(), snap()))

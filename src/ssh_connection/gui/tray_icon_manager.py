@@ -1,6 +1,7 @@
 import ctypes
 import logging
 import os
+import sys
 import threading
 import time
 from ctypes import wintypes
@@ -19,6 +20,18 @@ from ..ssh.connection_tracker import tracker
 from ..ssh.ssh_config_parser import SshConfigParser
 from ..ssh.ssh_launcher import SshLauncher
 from .hotkey_manager import HotkeyManager
+
+
+# suffix of the "Init TEST / PROD" entries, by InitOrchestrator.status
+INIT_LABELS = {"off": "", "running": "  (in corso...)", "partial": "  (parziale)",
+               "active": "  (attivo)"}
+
+
+def is_debug_run() -> bool:
+    """Run from the sources (run.py) or from the DEBUG exe, not from the release exe."""
+    if not getattr(sys, "frozen", False):
+        return True
+    return "DEBUG" in os.path.basename(sys.executable).upper()
 
 
 class _GUITHREADINFO(ctypes.Structure):
@@ -128,19 +141,24 @@ class TrayIconManager:
 
     def create_icon_image(self, active_count: int = 0) -> Image.Image:
         """
-        Tray icon: blue when idle, green when at least one connection is
-        open, with a badge showing the number of active connections.
+        Tray icon: blue when idle (yellow in a debug run), green when at least
+        one connection is open, with a badge showing the number of active
+        connections.
         """
         image = Image.new('RGBA', (64, 64), (0, 0, 0, 0))
         draw = ImageDraw.Draw(image)
 
+        text = (255, 255, 255)
         if active_count > 0:
             fill, outline = (46, 160, 67), (17, 99, 41)  # green: connected
+        elif is_debug_run():
+            fill, outline = (255, 200, 0), (150, 105, 0)  # yellow: idle, debug
+            text = (40, 30, 0)                            # white is unreadable on yellow
         else:
             fill, outline = (70, 130, 180), (25, 25, 112)  # steel blue: idle
 
         draw.ellipse([8, 8, 56, 56], fill=fill, outline=outline, width=2)
-        draw.text((18, 25), "SSH", fill=(255, 255, 255))
+        draw.text((18, 25), "SSH", fill=text)
 
         if active_count > 0:
             # Badge with active connection count (bottom-right)
@@ -180,13 +198,14 @@ class TrayIconManager:
         # submenu. Hosts no longer in ~/.ssh/config are skipped.
         favorites = [h for h in AppSettings.favorites() if h in env_of]
         if favorites:
+            plan.append((len(items_out), "icon:star", None))
             items_out.append(pystray.MenuItem("Preferiti", None, enabled=False))
             for host in favorites:
                 plan.append((len(items_out), status_key(host), None))
                 items_out.append(pystray.MenuItem(host, make_connect_callback(host)))
         recents = [h for h in AppSettings.recents() if h in env_of]
         if recents:
-            plan.append((len(items_out), None, [status_key(h) for h in recents]))
+            plan.append((len(items_out), "icon:history", [status_key(h) for h in recents]))
             items_out.append(pystray.MenuItem("Recenti", pystray.Menu(
                 *[pystray.MenuItem(h, make_connect_callback(h)) for h in recents])))
         if favorites or recents:
@@ -203,13 +222,14 @@ class TrayIconManager:
                 title = f"{name} ({n_active} attive)" if n_active else name
                 sub = [pystray.MenuItem("Apri tutti", self._make_open_group_callback(name)),
                        pystray.Menu.SEPARATOR]
-                keys = [None, None]
+                keys = ["icon:open", None]
                 for h in hosts:
                     sub.append(pystray.MenuItem(h, make_connect_callback(h)))
                     keys.append(status_key(h))
                 group_items.append(pystray.MenuItem(title, pystray.Menu(*sub)))
-                group_children.append((None, keys))
-            plan.append((len(items_out), None, group_children))
+                color = AppSettings.group_style(name)["color"]
+                group_children.append((f"group:{color}" if color else "icon:folder", keys))
+            plan.append((len(items_out), "icon:folder", group_children))
             items_out.append(pystray.MenuItem("Gruppi", pystray.Menu(*group_items)))
             items_out.append(pystray.Menu.SEPARATOR)
 
@@ -224,14 +244,15 @@ class TrayIconManager:
             # "Cerca..." entry at the top of the section submenu: opens the
             # host search dialog pre-filtered to this environment.
             items.append(pystray.MenuItem("Cerca...", make_search_callback(section)))
-            child_keys.append(None)  # no status bitmap for the search entry
+            child_keys.append("icon:search")
 
             for host in hosts:
                 items.append(pystray.MenuItem(host, make_connect_callback(host)))
                 child_keys.append(f"{env}_active" if host in active else f"{env}_idle")
             active_count = sum(1 for h in hosts if h in active)
             title = f"{section} ({active_count} attive)" if active_count else section
-            plan.append((len(items_out), f"{env}_idle", child_keys))
+            section_key = f"{env}_active" if active_count else f"{env}_idle"
+            plan.append((len(items_out), section_key, child_keys))
             items_out.append(pystray.MenuItem(title, pystray.Menu(*items)))
 
         items_out.append(pystray.Menu.SEPARATOR)
@@ -240,27 +261,43 @@ class TrayIconManager:
         # in Explorer). pystray passes `text` straight to MENUITEMINFO
         # .dwTypeData, so this needs no extra Win32 call and shows up as
         # soon as the item is hovered/drawn.
+        plan.append((len(items_out), "icon:search", None))
         items_out.append(pystray.MenuItem(
             f"Cerca host...	{self._hotkey_label()}",
             self._open_search_top))
+        plan.append((len(items_out), "icon:file", None))
         items_out.append(pystray.MenuItem("Cerca file...", self.open_file_search))
         # Dropped sessions (ssh gone, window still open): one click reopens
         # them in the same window. Shown only when there is something to do.
         dropped = dropped_hosts(active, tracker.session_alive)
         if dropped:
+            plan.append((len(items_out), "icon:refresh", None))
             items_out.append(pystray.MenuItem(
                 f"Riconnetti ({len(dropped)} cadute)",
                 pystray.Menu(*[pystray.MenuItem(h, self._make_reconnect_callback(h))
                                for h in dropped])))
         items_out.append(pystray.Menu.SEPARATOR)
-        items_out.append(pystray.MenuItem("Init TEST", self.run_init_test))
-        items_out.append(pystray.MenuItem("Init PROD", self.run_init_prod))
+        for env, action in (("TEST", self.run_init_test), ("PROD", self.run_init_prod)):
+            status = self._init_status(env, active)
+            plan.append((len(items_out), f"init_{status}", None))
+            items_out.append(pystray.MenuItem(f"Init {env}{INIT_LABELS[status]}", action))
         items_out.append(pystray.Menu.SEPARATOR)
+        plan.append((len(items_out), "icon:settings", None))
         items_out.append(pystray.MenuItem("Impostazioni...", self.open_settings))
+        plan.append((len(items_out), "icon:power", None))
         items_out.append(pystray.MenuItem("Exit", self.quit_application))
 
         self._bitmap_plan = plan
         yield from items_out
+
+    @staticmethod
+    def _init_status(env: str, active) -> str:
+        try:
+            from ..ssh.init_orchestrator import InitOrchestrator
+            return InitOrchestrator.status(env, active)
+        except Exception as e:
+            logging.debug(f"Init status of {env} not available: {e}")
+            return "off"
 
     def _hotkey_label(self) -> str:
         if self._hotkey is not None:
@@ -307,7 +344,9 @@ class TrayIconManager:
             json_mtime = None
         active = tracker.active_hosts()
         return (mtime, prefs_mtime, frozenset(active),
-                frozenset(dropped_hosts(active, tracker.session_alive)), json_mtime)
+                frozenset(dropped_hosts(active, tracker.session_alive)),
+                tuple(self._init_status(env, active) for env in ("TEST", "PROD")),
+                json_mtime)
 
     def _menu_is_open(self) -> bool:
         """True while the tray popup menu is displayed to the user.

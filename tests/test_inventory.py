@@ -796,6 +796,43 @@ def test_indirection_and_queries():
                 detail.append((n, truth, model))
         check("forwards_of() lists the LocalForwards ssh -G resolves, host by host", ok, str(detail))
 
+    # the ports a host gets from a wildcard rule (e.g. DB 1523) are listed apart
+    # from its own, with the rule they come from: the host form / table show them
+    d2 = InventoryDocument(i.data)
+    for n in [n for hosts in d2.host_lists().values() for n in hosts]:
+        own = {f.local_port for f in d2.forwards(n)}
+        inh = d2.inherited_forwards(n)
+        want = {f["local_port"] for r in d2._rules_for(n) for f in r.get("forwards", [])}
+        if not (own.isdisjoint({x.forward.local_port for x in inh})
+                and {x.forward.local_port for x in inh} == want
+                and all(x.source for x in inh)):
+            check("inherited_forwards() = ports of the matching rules, not the host's own", False, n)
+            break
+    else:
+        check("inherited_forwards() = ports of the matching rules, not the host's own", True)
+
+    # rules are editable on their own (JSON-only users have no config to edit by hand)
+    from ssh_connection.ssh.ssh_config_editor import PortForward
+    d3 = InventoryDocument(json.loads(json.dumps(i.data)))
+    m = d3.data["rules"][0]["match"]
+    before = d3.rule_forwards(m)
+    d3.set_rule_forwards(m, "TEST", before + [PortForward(1599, "dbx", 1523, "extra")])
+    check("rule: a port is added with its description and the document is dirty",
+          [f.local_port for f in d3.rule_forwards(m)][-1] == 1599 and d3.dirty
+          and d3.rule_forwards(m)[-1].description == "extra")
+    d3.set_rule_forwards(m, "TEST", before)
+    check("rule: removing it restores the rule", d3.data == i.data)
+    try:
+        d3.set_rule_forwards(m, "TEST", before + [PortForward(before[0].local_port, "x", 1)])
+        check("rule: a port twice is refused", False)
+    except ConfigError:
+        check("rule: a port twice is refused", True)
+    d3.set_rule_forwards("*zz*", "TEST", [PortForward(1700, "dbx", 1700)], "nuova")
+    check("rule: an unknown pattern creates the rule (JSON only)",
+          d3.data["rules"][-1] == {"match": "*zz*", "description": "nuova", "forwards": [
+              {"local_port": 1700, "destination": "dbx", "destination_port": 1700}]})
+    d3.validate()
+
 
 def test_real_config():
     print("\n[8] The real ~/.ssh/config (read only)")

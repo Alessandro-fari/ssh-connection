@@ -447,6 +447,22 @@ if ($res -eq [System.Windows.Forms.DialogResult]::OK) {
                 for h in (INIT_ENVS[env]["login"],) + tuple(INIT_ENVS[env]["targets"])}
 
     @classmethod
+    def status(cls, env: str, active: set) -> str:
+        """State of an environment's Init, for the tray menu: "running" (being
+        opened), "active" (jump host and every target up), "partial" (only some
+        of them), "off". `active` = hosts with a live tracked session."""
+        with cls._lock:
+            if env in cls._running:
+                return "running"
+        cfg = INIT_ENVS[env]
+        hidden = {host for host, pid, _ in cls._live_procs() if ssh_child_alive(pid)}
+        up = [t for t in cfg["targets"] if t in hidden or t in active]
+        login = cfg["login"] in active
+        if login and len(up) == len(cfg["targets"]):
+            return "active"
+        return "partial" if login or up else "off"
+
+    @classmethod
     def is_running(cls) -> bool:
         return bool(cls._running) or bool(cls._live_procs())
 

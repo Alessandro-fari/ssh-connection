@@ -538,8 +538,6 @@ def test_file_search_dialog():
         time.sleep(0.4)
         on_ui(lambda: (popup._var_filter.set("stlit1pf"), popup._file_search()))
         check("Ctrl+F opens file search on the selected host", opened == ["stlit1pf01"], str(opened))
-        on_ui(lambda: out.update(status=popup._hints.cget("text")))
-        check("popup hints Ctrl+F", "Ctrl+F" in out["status"])
     finally:
         FakeSession.delay = 0.0
         (fsd.RemoteSession, fsd.FileSearchDialog._open_local, fsd.OPEN_DIR, fsd.route_ready) = real

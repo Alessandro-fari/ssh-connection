@@ -166,8 +166,8 @@ def test_dynamic_menu(monkey_config):
     test_idx = next(i for i, it in enumerate(items) if it.text == "TEST")
     prod_idx = next(i for i, it in enumerate(items) if it.text == "PROD")
     # "Cerca..." carries no bitmap (None); the host rows carry circle/square bitmaps.
-    check("TEST plan uses circle bitmaps", all(k == "test_idle" for k in plan[test_idx][1] if k), str(plan))
-    check("PROD plan uses square bitmaps", all(k == "prod_idle" for k in plan[prod_idx][1] if k), str(plan))
+    check("TEST plan uses circle bitmaps", all(k == "test_idle" for k in plan[test_idx][1] if k and k[:5] != "icon:"), str(plan))
+    check("PROD plan uses square bitmaps", all(k == "prod_idle" for k in plan[prod_idx][1] if k and k[:5] != "icon:"), str(plan))
 
     # Simulate an active connection and rebuild the menu
     import psutil
@@ -179,6 +179,23 @@ def test_dynamic_menu(monkey_config):
         plan = {idx: (key, children) for idx, key, children in mgr._bitmap_plan}
         test_idx = next(i for i, it in enumerate(items) if it.text.startswith("TEST"))
         check("active TEST host gets green bitmap", "test_active" in plan[test_idx][1], str(plan))
+        check("TEST section icon turns green too", plan[test_idx][0] == "test_active", str(plan))
+        init_idx = next(i for i, it in enumerate(items)
+                        if str(getattr(it, "text", "")).startswith("Init TEST"))
+        check("Init TEST with only the jump host up is shown as partial",
+              items[init_idx].text == "Init TEST  (parziale)"
+              and plan[init_idx][0] == "init_partial", items[init_idx].text)
+        from ssh_connection.ssh import init_orchestrator as io_
+        real_status = (io_.InitOrchestrator._live_procs, io_.ssh_child_alive)
+        io_.InitOrchestrator._live_procs = classmethod(
+            lambda cls: [(t, 1, 0.0) for t in io_.INIT_ENVS["TEST"]["targets"]])
+        io_.ssh_child_alive = lambda pid: True
+        try:
+            status = io_.InitOrchestrator.status
+            check("Init status: active with jump host and targets, off elsewhere",
+                  status("TEST", {"login_test"}) == "active" and status("PROD", set()) == "off")
+        finally:
+            io_.InitOrchestrator._live_procs, io_.ssh_child_alive = real_status
         check("TEST submenu title shows active count", test_menu.text == "TEST (1 attive)", test_menu.text)
         # Icon reflects active connections
         img = mgr.create_icon_image(1)
@@ -195,7 +212,8 @@ def test_menu_bitmaps():
 
     user32 = ctypes.windll.user32
     bm = MenuBitmaps()
-    for key in ("test_idle", "test_active", "prod_idle", "prod_active"):
+    for key in ("test_idle", "test_active", "prod_idle", "prod_active", "init_off",
+                "init_running", "init_partial", "init_active", "group:#e74856"):
         check(f"bitmap created: {key}", bool(bm.get(key)))
 
     hmenu = user32.CreatePopupMenu()

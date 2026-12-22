@@ -478,12 +478,12 @@ def test_tray_state_and_poll():
     from ssh_connection.gui import tray_icon_manager as tim
     mgr = tim.TrayIconManager()
     state = mgr._current_state()
-    check("inactive: the state has a json slot, empty", len(state) == 5 and state[4] is None, str(state))
+    check("inactive: the state has a json slot, empty", len(state) == 6 and state[-1] is None, str(state))
 
     j = fresh_json("t.json")
     inventory_setup.startup(path=j, log=False)
     state = mgr._current_state()
-    check("active: the JSON's mtime is part of the state", len(state) == 5 and state[4] == j.stat().st_mtime_ns,
+    check("active: the JSON's mtime is part of the state", len(state) == 6 and state[-1] == j.stat().st_mtime_ns,
           str(state))
     import psutil
     tracker.register("app-server-tf01", psutil.Process().pid)

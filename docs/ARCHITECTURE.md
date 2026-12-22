@@ -288,7 +288,10 @@ la tray installa il balloon con `set_sink()`. Filtra per tipo secondo
 `AppSettings` (`init`, `connection_lost`, `tunnel_lost`, `keepalive_failed`).
 
 ### `gui/tray_icon_manager.py` — interfaccia tray
-- Icona pystray: blu quando idle, verde con badge contatore quando ci sono connessioni.
+- **Stato nel menu**: "Init TEST / PROD" prendono bitmap e suffisso da `InitOrchestrator.status`
+  (off / running / partial / active, parte dello stato del refresh loop); TEST / PROD diventano
+  verdi con sessioni attive; i gruppi con `group_styles[g].color` hanno il bitmap `group:#rrggbb`.
+- Icona pystray: blu quando idle (**gialla** se l'app gira dai sorgenti o dall'exe DEBUG, `is_debug_run`), verde con badge contatore quando ci sono connessioni.
 - **Menu dinamico**: a ogni rebuild ri-parsa `~/.ssh/config` e legge lo stato dal
   tracker → hot-reload della config senza riavvio. Ogni sottomenu TEST/PROD ha ora
   una voce **"Cerca..."** in cima (senza bitmap di stato) che apre il `SearchPopup`
@@ -342,6 +345,8 @@ message loop Win32 (`GetMessage`):
   ha già quel binding, errore 1409) lo logga e non va in crash.
 
 ### `gui/search_dialog.py` — popup di ricerca host
+- Lanciatore senza cornice (`overrideredirect`, angoli arrotondati DWM, 700×560, centrato). Si
+  nasconde con Esc o quando il fuoco passa altrove (`_dismiss_if_left`, solo dopo averlo avuto).
 Popup **tkinter pre-caricato su un thread dedicato** (`SearchPopup`).
 
 *Perché non più WinForms/PowerShell*: la prima versione lanciava un processo
@@ -386,10 +391,43 @@ delle righe diversamente dal previsto (il dialog di fatto non funzionava).
 - **Smoke test manuale**: `py -m ssh_connection.gui.search_dialog` apre il
   popup con una lista host fittizia.
 
-### `gui/settings_dialog.py` — dialog Impostazioni
+### `gui/settings_dialog/` — dialog Impostazioni
+**Struttura (pacchetto)**: `SettingsDialog` era un unico file di ~2500 righe; ora è un pacchetto
+con una **classe coordinatrice** e **un mixin per pagina** (pattern standard per spezzare una
+"god class" Tk senza cambiare come le parti si parlano: tutte condividono `self`, cioè le copie di
+lavoro del dialog). `from ssh_connection.gui.settings_dialog import SettingsDialog` (e `HostForm`,
+`ForwardForm`, `ImportForm`, `PAGES`, `binding_from_keys`, `LOG_FILE`) resta valido: li riesporta
+`__init__.py`.
+
+| Modulo | Contenuto |
+|---|---|
+| `dialog.py` | `SettingsDialog`: stato, costruzione finestra, `_load_values`, `collect`, `_save` e scrittura dei file |
+| `views.py` | `SubView` e `ViewsMixin`: le schermate interne (al posto delle finestre popup) |
+| `dialogs.py` | `PickersMixin`: schermate a una domanda (`_ask_text`, `_pick_names`, `_pick_hosts`) |
+| `hotkey.py` | `binding_from_keys` e `HotkeyMixin` (cattura della scorciatoia) |
+| `page_general.py`, `page_inventory.py` | Generale (con Notifiche e Terminali) e la sezione "File di configurazione" |
+| `page_appearance.py`, `page_hosts.py`, `page_account.py` | Aspetto, Host, Utente e password |
+| `page_favorites.py`, `page_groups.py`, `page_backup.py`, `page_info.py` | Preferiti, Gruppi, Backup, Info |
+| `host_form.py`, `forward_form.py`, `import_form.py` | Le schermate con un form (`HostForm`, `ForwardForm`, `ImportForm`) |
+| `constants.py` | `PAGES`, `LOG_FILE`, `HOTKEY_HINT`, `TERMINAL_LABELS` |
+
+Regole per i nuovi pezzi: una nuova pagina è un mixin `page_<chiave>.py` con `_page_<chiave>(self,
+page, w, tk)` aggiunto alle basi di `SettingsDialog` e a `PAGES` (`_build` la trova con `getattr`);
+i form importano `SettingsDialog` solo sotto `TYPE_CHECKING` (niente import circolari).
+
+**Schermate interne** (come le Impostazioni di Windows): le impostazioni non aprono popup.
+`_new_view(titolo)` crea una `SubView` (testata con "← Indietro", `body` scorrevole, `foot`
+fisso per errore e pulsanti) che prende il posto della pagina e del piè Salva / Annulla;
+`_push_view` la mostra, `view.destroy()` torna a quella sotto (il form porta sta sopra il form
+host, che conserva il suo stato). Esc torna indietro, Invio chiama `view.on_ok`; la barra laterale,
+la chiusura della finestra e `_load_values` scartano tutte le schermate. `_wait_view` (usato
+dalle schermate a una domanda) ritorna quando la schermata si chiude, così i chiamanti restano
+sincroni. Restano finestre a parte solo le conferme (`messagebox`), i file dialog di Windows e
+il chooser "Apri con".
+
 `Toplevel` dello stesso root Tk del `SearchPopup`: tutte le chiamate passano da
 `SearchPopup.run_on_ui(fn)`, che mette `fn` sulla coda del thread Tk. Stile Windows 11:
-`Sidebar` a sinistra e pagine fatte di card (`setting_row`) a destra, con Salva / Annulla in
+`Sidebar` a sinistra (comprimibile alle sole icone col pulsante ≡, `_toggle_nav`) e pagine fatte di card (`setting_row`) a destra, con Salva / Annulla in
 basso. Pagine (costruite da `_page_<chiave>`): **Generale** (scorciatoia, avvio
 automatico, editor dei file di testo, keepalive, timeout tunnel e, nelle sezioni in fondo, **Notifiche**
 e **Terminali / Riconnessione automatica**: `_section_notifications` e `_section_sessions`; la pagina
@@ -402,13 +440,23 @@ annullata da Annulla; schema console PROD), **Host**, **Utente e password**,
 - **Host**: a ogni apertura carica una copia di lavoro `SshConfigDocument` del config. In
   alto gli indirizzi dei jump host; sotto la tabella degli host (jump esclusi) con
   Aggiungi / Modifica / Elimina (e la colonna "Porte inoltrate"). Aggiungi e Modifica
-  aprono `HostForm`, un form modale che chiama `add_host`/`update_host` sulla copia e
+  aprono la schermata `HostForm`, che chiama `add_host`/`update_host` sulla copia e
   mostra i `ConfigError` nel form. Rinominare un host aggiorna anche i preferiti. In
   `HostForm` la sezione **Porte inoltrate** tiene una lista di lavoro di `PortForward`;
-  ogni porta si aggiunge o modifica in `ForwardForm`, un secondo modale che la valida
+  ogni porta si aggiunge o modifica in `ForwardForm`, una seconda schermata che la valida
   subito con `check_forwards` e chiede conferma sugli avvisi. All'Applica host e porte
   (`set_forwards`) vanno nella copia insieme: se una delle due operazioni fallisce, le
   righe tornano allo snapshot preso prima.
+  Le porte dei **blocchi condivisi** che valgono per l'host (`Host *it1pe*`, `rules[]` del JSON: i
+  tunnel DB che Init TEST / PROD tiene aperti aprendo gli host settlement) sono in grigio nella
+  stessa tabella e si modificano da lì: `matching_rules` + `rule_forwards` riempiono un buffer
+  (`_rules`), `ForwardForm(..., rule=match)` lo modifica tramite `RuleView`
+  (`check_rule_forwards`), Modifica/Elimina chiedono conferma indicando quanti host tocca, e solo
+  Applica scrive con `set_rule_forwards` (nello stesso tutto-o-niente di host e porte). Una porta
+  nuova può andare all'host o a un blocco condiviso (`scope_choices`). Queste API esistono sia su
+  `SshConfigDocument` (righe `LocalForward` del blocco `Host <pattern>`, che deve esistere) sia su
+  `InventoryDocument` (`rules[]`). Non c'è una sezione separata per i tunnel di Init: se l'host è
+  in `INIT_ENVS[env]["targets"]` (`_init_targets`), il form lo dice.
 - **Utente e password**: campi (password mascherata, con mostra/nascondi) letti con
   `ConfigLoader.read_maven_credentials_raw()`.
 - **Salva**: `collect()` valida le preferenze; gli indirizzi dei jump host vanno nella
@@ -469,6 +517,17 @@ cartella/file, interruttore) sono disegnate con PIL sovracampionato 4x e messe i
 tema e scala.
 
 ### `gui/theme.py` — tema e DPI delle finestre Tk
+- Nelle Impostazioni barra laterale e contenuto sono posizionati con `place`: `_toggle_nav` dà al
+  contenuto la larghezza finale e poi anima solo la posizione (`_slide_nav`).
+- **Forma**: gli angoli arrotondati stanno solo in `gui/rounded.py` (`RADIUS`, `apply`, `refresh`).
+  `_paint` chiama `rounded.apply` per i ruoli in `ROUNDED`; chi cambia un colore fuori da
+  `theme.style` (hover della `Sidebar`, fuoco di `SearchEntry`) chiama `rounded.refresh`.
+  `widgets.Segmented` si disegna da sé con lo stesso `RADIUS`.
+- **Traslucenza**: `toplevel()` applica `translucent(win)` (opacità `WINDOW_ALPHA`, piena quando la
+  finestra non è attiva) e la barra del titolo Mica; il popup di ricerca usa `POPUP_ALPHA`.
+  `transparency_allowed()` segue le impostazioni di Windows (trasparenza, contrasto elevato,
+  risparmio batteria). Il backdrop DWM dietro il contenuto non si usa: i widget Tk (GDI) vi si
+  sommano e il testo diventa illeggibile.
 Aspetto comune di popup host, "Cerca file" e Impostazioni (tutti sul thread Tk del
 `SearchPopup`).
 - **DPI**: `enable_dpi_awareness()` è chiamata da `main.py` prima di qualsiasi finestra
